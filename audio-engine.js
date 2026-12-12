@@ -6,20 +6,34 @@ export class AudioEngine {
     this.onFault = onFault;
     this.ctx = null;
     this.analyser = null;
-    this.sourceNodes = new Map(); // sourceId -> MediaElementAudioSourceNode
+    this.sourceNodes = new Map();
+    this.videoElements = new Map();
     this.manualStreamNode = null;
     this.activeSourceId = null;
     this.timer = null;
     this.demoPhase = 0;
 
-    // Ventanas deslizantes (muestreo cada 100 ms)
-    this.rmsHistory = []; // últimos 300 samples = 30 s
+    this.rmsHistory = [];
     this.silenceMs = 0;
     this.lowVoiceMs = 0;
     this.clipMs = 0;
     this.hadRecentSpeech = false;
     this.lastSpeechAt = 0;
     this.iosUnsupported = this.detectLegacyIos();
+
+    const unlockAudio = () => {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      if (this.activeSourceId && this.videoElements.has(this.activeSourceId)) {
+        const v = this.videoElements.get(this.activeSourceId);
+        v.muted = false;
+        v.volume = 0.05;
+        v.play().catch(() => {});
+      }
+    };
+    document.addEventListener('pointerdown', unlockAudio, { passive: true });
+    document.addEventListener('keydown', unlockAudio, { passive: true });
   }
 
   detectLegacyIos() {
@@ -59,9 +73,9 @@ export class AudioEngine {
     }
 
     this.ensureContext();
+    this.videoElements.set(sourceId, videoEl);
     if (!this.sourceNodes.has(sourceId)) {
       try {
-        videoEl.crossOrigin = 'anonymous';
         const node = this.ctx.createMediaElementSource(videoEl);
         this.sourceNodes.set(sourceId, node);
       } catch {
@@ -77,6 +91,7 @@ export class AudioEngine {
       try { node.disconnect(); } catch { /* ignore */ }
       this.sourceNodes.delete(sourceId);
     }
+    this.videoElements.delete(sourceId);
     if (this.activeSourceId === sourceId) {
       this.activeSourceId = null;
       const next = this.sourceNodes.keys().next().value;
@@ -86,13 +101,24 @@ export class AudioEngine {
 
   selectSource(sourceId) {
     if (!this.ctx || !this.analyser) return;
-    for (const node of this.sourceNodes.values()) {
+    for (const [id, node] of this.sourceNodes.entries()) {
       try { node.disconnect(); } catch { /* ignore */ }
+      const v = this.videoElements.get(id);
+      if (v) v.muted = id !== sourceId;
     }
     const target = this.sourceNodes.get(sourceId);
     if (target) {
       target.connect(this.analyser);
       this.activeSourceId = sourceId;
+      const activeVid = this.videoElements.get(sourceId);
+      if (activeVid) {
+        activeVid.muted = false;
+        activeVid.volume = 0.05;
+        activeVid.play().catch(() => {
+          activeVid.muted = true;
+          activeVid.play().catch(() => {});
+        });
+      }
       this.resetWindows();
       this.startLoop();
     }
@@ -187,21 +213,17 @@ export class AudioEngine {
       this.hadRecentSpeech = false;
     }
 
-    // 1. MUTEADO: silencio digital (< -80 dBFS) >= 5 s
     this.silenceMs = rmsDb < -80 ? this.silenceMs + 100 : 0;
     const muted = this.silenceMs >= 5000;
 
-    // 2. VOLUMEN BAJO: RMS medio < -35 dBFS durante 15 s tras actividad previa
     const recent150 = this.rmsHistory.slice(-150);
     const mean15s = recent150.reduce((a, b) => a + b, 0) / Math.max(1, recent150.length);
     this.lowVoiceMs = (this.hadRecentSpeech && !muted && mean15s < -35) ? this.lowVoiceMs + 100 : 0;
     const lowVoice = this.lowVoiceMs >= 15000;
 
-    // 3. SATURACIÓN: pico >= -1 dBFS o >= 0.5% muestras en |0.99| durante >= 2 s
     this.clipMs = (peakDb >= -1 || clipRatio >= 0.005) ? this.clipMs + 100 : 0;
     const clipping = this.clipMs >= 2000;
 
-    // 4. RUIDO/INTERFERENCIA: percentil 10 RMS en 30 s > -40 dBFS o planitud espectral alta fuera de voz (300-3400 Hz)
     const sorted = [...this.rmsHistory].sort((a, b) => a - b);
     const p10Index = Math.floor(sorted.length * 0.1);
     const noiseFloorDb = sorted.length >= 30 ? sorted[p10Index] : -60;
