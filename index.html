@@ -1,1687 +1,284 @@
 <!DOCTYPE html>
-<html lang="es" class="dark">
+<html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>StreamPulse — Monitor Multiplataforma & Radar de Chat</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
-          },
-          colors: {
-            studio: {
-              bg: '#0b0f19',
-              card: '#131926',
-              elevated: '#1b2336',
-              border: '#263147'
-            }
-          }
-        }
-      }
-    }
-  </script>
-  <style>
-    * {
-      box-sizing: border-box;
-      -webkit-tap-highlight-color: transparent;
-    }
-
-    body {
-      background-color: #0b0f19;
-      color: #f3f4f6;
-      font-family: 'Inter', sans-serif;
-      overflow-x: hidden;
-    }
-
-    ::-webkit-scrollbar {
-      width: 6px;
-      height: 6px;
-    }
-    ::-webkit-scrollbar-track {
-      background: #0b0f19;
-    }
-    ::-webkit-scrollbar-thumb {
-      background: #2b3852;
-      border-radius: 9999px;
-    }
-    ::-webkit-scrollbar-thumb:hover {
-      background: #3d4f73;
-    }
-
-    @keyframes pulse-ring {
-      0% { transform: scale(0.85); opacity: 0.9; }
-      70% { transform: scale(1.65); opacity: 0; }
-      100% { transform: scale(1.65); opacity: 0; }
-    }
-    .live-dot::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      border-radius: 9999px;
-      background-color: #10b981;
-      animation: pulse-ring 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
-    }
-
-    .vu-bar {
-      transition: width 65ms ease-out, background-color 120ms ease;
-    }
-
-    @keyframes popIn {
-      0% { opacity: 0; transform: translateY(-4px) scale(0.98); }
-      100% { opacity: 1; transform: translateY(0) scale(1); }
-    }
-    .radar-pop {
-      animation: popIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-    }
-
-    /* Frame móvil cuando se activa Modo IRL desde PC */
-    .irl-frame-desktop {
-      max-width: 450px !important;
-      margin: 12px auto !important;
-      border: 2px solid #2a3650;
-      border-radius: 28px;
-      box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255,255,255,0.04);
-      overflow: hidden;
-    }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090d16" />
+  <title>StreamPulse — Copiloto de Directo</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script type="module" src="./app.js"></script>
 </head>
-<body class="min-h-screen flex flex-col selection:bg-emerald-500/30 selection:text-emerald-200">
+<body class="mode-studio">
+  <div id="flashOverlay" class="flash-overlay" aria-hidden="true"></div>
+  <div id="ariaLive" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
 
-  <!-- Notificaciones flotantes (Sin alert()) -->
-  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+  <!-- Banner de Sala Moderador o Modo Demo -->
+  <div id="modeBanner" class="top-banner hidden"></div>
 
-  <!-- Contenedor Principal -->
-  <div id="app-shell" class="w-full flex-1 flex flex-col transition-all duration-300">
-
-    <!-- BARRA SUPERIOR -->
-    <header class="sticky top-0 z-40 bg-[#0b0f19]/95 backdrop-blur-md border-b border-studio-border px-3 sm:px-6 py-3">
-      <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
-        
-        <!-- Logo y Estado General -->
-        <div class="flex items-center gap-3">
-          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-lg shadow-emerald-500/20">
-            <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-          </div>
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="font-extrabold tracking-tight text-lg text-white">StreamPulse</span>
-              <span id="global-live-badge" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
-                <span id="global-live-dot" class="relative w-2 h-2 rounded-full bg-slate-500"></span>
-                <span id="global-live-text">EN ESPERA</span>
-              </span>
-            </div>
-            <p class="text-[11px] text-slate-400 hidden sm:block">Monitor Multiplataforma Real • Twitch, Kick & YouTube</p>
-          </div>
-        </div>
-
-        <!-- Selector Modo Estudio (PC) vs Modo IRL (Móvil) -->
-        <div class="flex items-center bg-studio-card p-1 rounded-xl border border-studio-border shadow-inner">
-          <button id="btn-mode-pc" onclick="setViewMode('pc')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-600 text-white shadow">
-            <span>🖥️</span>
-            <span>Modo Estudio (PC)</span>
-          </button>
-          <button id="btn-mode-irl" onclick="setViewMode('irl')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white">
-            <span>📱</span>
-            <span>Modo IRL (Móvil)</span>
-          </button>
-        </div>
-
-        <!-- Contador Real de Espectadores + Alertas de Voz -->
-        <div class="flex items-center gap-2 sm:gap-3 ml-auto lg:ml-0">
-          <div class="flex items-center gap-2 bg-studio-card border border-studio-border px-3 py-1.5 rounded-xl">
-            <span class="text-xs text-slate-400">Espectadores:</span>
-            <span id="total-viewers" class="font-mono font-bold text-sm text-emerald-400">0</span>
-          </div>
-
-          <button id="btn-voice-alerts" onclick="toggleVoiceAlerts()" title="Lee alertas críticas por audífonos" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all bg-studio-card border-studio-border text-slate-300 hover:border-slate-500">
-            <span id="voice-icon">🔇</span>
-            <span class="hidden sm:inline" id="voice-label">Alertas Voz: OFF</span>
-          </button>
-        </div>
+  <!-- Barra Superior -->
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="brand-logo" aria-hidden="true">⚡</div>
+      <div>
+        <h1 class="brand-title">StreamPulse</h1>
+        <span id="globalStatusBadge" class="badge badge-neutral">SIN DATOS — —</span>
       </div>
-
-      <!-- CONECTOR DE ENLACES REALES -->
-      <div class="max-w-[1600px] mx-auto mt-3 pt-2.5 border-t border-studio-border/60 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5">
-        <form onsubmit="handleConnectUrl(event)" class="flex-1 flex items-center gap-2">
-          <div class="relative flex-1">
-            <span class="absolute inset-y-0 left-3 flex items-center text-slate-400 text-sm">🔗</span>
-            <input
-              id="stream-url-input"
-              type="text"
-              placeholder="Pega link real: twitch.tv/canal, kick.com/canal o youtube.com/watch?v=..."
-              class="w-full bg-studio-card border border-studio-border focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder-slate-500 outline-none transition"
-            />
-          </div>
-          <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold text-xs sm:text-sm transition shadow-md shadow-emerald-600/20 whitespace-nowrap">
-            + Conectar
-          </button>
-        </form>
-
-        <!-- Canales Conectados (Píldoras eliminables) -->
-        <div id="connected-pills" class="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0 min-h-[32px]">
-          <span class="text-xs text-slate-500 italic">Sin canales conectados</span>
-        </div>
-      </div>
-    </header>
-
-    <!-- BANNER DE ALERTA CRÍTICA DE AUDIO / SEÑAL -->
-    <div id="critical-banner" class="hidden bg-red-600/95 text-white px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 border-b border-red-400/40">
-      <div class="flex items-center gap-2">
-        <span class="text-base animate-bounce">🚨</span>
-        <span id="critical-banner-text">Alerta detectada en el monitoreo.</span>
-      </div>
-      <button onclick="dismissCriticalBanner()" class="px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-xs font-bold transition whitespace-nowrap">
-        Entendido
-      </button>
     </div>
 
-    <!-- ÁREA DE TRABAJO PRINCIPAL -->
-    <main id="workspace-grid" class="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+    <div class="mode-switch" role="group" aria-label="Modo de interfaz">
+      <button id="btnModeStudio" class="btn-mode active" type="button">🖥️ Estudio</button>
+      <button id="btnModeIrl" class="btn-mode" type="button">📱 IRL</button>
+    </div>
 
-      <!-- COLUMNA IZQUIERDA: SEÑAL, PREVISUALIZACIÓN REAL Y AUDIO REAL (7 cols en PC) -->
-      <section id="diagnostics-column" class="lg:col-span-7 flex flex-col gap-4">
+    <div class="header-actions">
+      <div class="kpi-pill" title="Espectadores totales confirmados">
+        <span>Viewers:</span>
+        <strong id="totalViewers">—</strong>
+      </div>
+      <button id="btnMuteAlerts" class="btn-icon" type="button" title="Silenciar alertas de voz 5 min">🔊</button>
+      <button id="btnDemoMode" class="btn-secondary btn-sm" type="button">Demo</button>
+      <button id="btnOpenSettings" class="btn-secondary btn-sm" type="button">⚙️ Config</button>
+    </div>
+  </header>
 
-        <!-- 1. SEMÁFORO DE SEÑAL & CONEXIÓN REAL -->
-        <div class="bg-studio-card border border-studio-border rounded-2xl p-3.5 sm:p-4 shadow-lg">
-          <div class="flex items-center justify-between mb-3">
-            <div class="flex items-center gap-2">
-              <span class="text-base">📡</span>
-              <h2 class="font-bold text-sm sm:text-base text-white">Semáforo de Señal & Estado en Vivo</h2>
-            </div>
-            <button onclick="refreshAllStreams()" class="text-xs text-emerald-400 hover:text-emerald-300 font-semibold flex items-center gap-1 bg-studio-bg px-2.5 py-1 rounded-lg border border-studio-border transition">
-              <span>↻</span> Actualizar datos
-            </button>
-          </div>
+  <!-- Barra de Conexión Universal -->
+  <section class="connect-bar" aria-label="Conectar transmisiones">
+    <form id="connectForm" class="connect-form">
+      <input
+        id="streamInput"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="Pega 1 o varios links: twitch.tv/canal, kick.com/canal, youtube.com/watch?v=..."
+        aria-label="Enlaces de Twitch, Kick o YouTube"
+      />
+      <button id="btnConnect" class="btn-primary" type="submit">+ Conectar</button>
+    </form>
+    <div id="activeChips" class="chips-row"></div>
+  </section>
 
-          <div id="platform-cards-grid" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <!-- Estado vacío inicial -->
-            <div class="sm:col-span-3 rounded-xl border border-dashed border-studio-border bg-studio-bg/60 p-5 text-center">
-              <p class="text-xs sm:text-sm text-slate-300 font-medium mb-1">Pega un enlace de Twitch, Kick o YouTube arriba</p>
-              <p class="text-[11px] text-slate-500">Se verificará automáticamente si está en vivo, sus espectadores reales y se conectará al chat en directo.</p>
-            </div>
-          </div>
+  <!-- Contenedor Principal (Grid Estudio / Cockpit IRL) -->
+  <main class="main-layout">
+    <!-- Columna Izquierda / Superior: Salud Técnica -->
+    <section class="panel-column col-telemetry">
+      <!-- Tarjetas por Plataforma -->
+      <article class="card">
+        <div class="card-header">
+          <h2>📡 Salud por Plataforma</h2>
+          <span class="hint-latency">Mide señal audiencia (~3–10 s retraso)</span>
+        </div>
+        <div id="sourcesGrid" class="sources-grid">
+          <div class="empty-state">Pega un enlace arriba o activa el Modo Demo para empezar.</div>
+        </div>
+      </article>
+
+      <!-- Monitor de Audio Automático -->
+      <article class="card" id="audioCard">
+        <div class="card-header">
+          <h2>🎙️ Audio en Vivo (Automático)</h2>
+          <span id="audioStateBadge" class="badge badge-neutral">SIN DATOS — —</span>
         </div>
 
-        <!-- 2. PREVISUALIZACIÓN DE SEÑAL REAL + MODO AHORRO IRL -->
-        <div class="bg-studio-card border border-studio-border rounded-2xl p-3.5 sm:p-4 shadow-lg">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div class="flex items-center gap-2">
-              <span class="text-base">🎥</span>
-              <h2 class="font-bold text-sm sm:text-base text-white">Previsualización de Directo</h2>
-            </div>
-
-            <div class="flex items-center gap-2">
-              <!-- Selector rápido de reproductor activo cuando hay varios -->
-              <div id="player-tabs" class="hidden items-center gap-1 bg-studio-bg p-1 rounded-xl border border-studio-border"></div>
-
-              <!-- Interruptor Ahorro de Batería y Datos IRL -->
-              <button id="btn-power-saver" onclick="toggleVideoSaver()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition bg-studio-elevated border-studio-border text-amber-300 hover:border-amber-400/50">
-                <span>🔋</span>
-                <span id="power-saver-text">Modo Ahorro IRL (Apagar Video)</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Contenedor de Iframes Reales -->
-          <div id="video-preview-wrapper" class="relative w-full aspect-video rounded-xl overflow-hidden bg-[#060911] border border-studio-border flex items-center justify-center">
-            <div id="video-empty-state" class="text-center p-6 max-w-md">
-              <div class="w-12 h-12 rounded-2xl bg-studio-elevated border border-studio-border flex items-center justify-center mx-auto mb-3 text-xl">📺</div>
-              <p class="text-sm font-semibold text-slate-200 mb-1">Reproductor en espera</p>
-              <p class="text-xs text-slate-400">Al conectar un enlace de Twitch, Kick o YouTube verás la imagen real aquí para comprobar fluidez y encuadre.</p>
-            </div>
-            <div id="video-iframes-container" class="hidden w-full h-full"></div>
-          </div>
-
-          <!-- Aviso cuando el video está apagado en Modo Ahorro IRL -->
-          <div id="video-collapsed-notice" class="hidden rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-center">
-            <div class="text-amber-300 font-bold text-sm mb-1">🔋 Modo Ahorro de Batería y Datos Móviles Activo</div>
-            <p class="text-xs text-slate-300">
-              El video se ha detenido para ahorrar 4G/5G y evitar que el teléfono se caliente. Los chats en vivo, el Radar del Chat y el Monitor de Audio siguen activos.
-            </p>
-          </div>
-        </div>
-
-        <!-- 3. MONITOR DE AUDIO REAL (WEB AUDIO API) -->
-        <div class="bg-studio-card border border-studio-border rounded-2xl p-3.5 sm:p-4 shadow-lg">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div class="flex items-center gap-2">
-              <span class="text-base">🎙️</span>
-              <h2 class="font-bold text-sm sm:text-base text-white">Monitor de Audio Real (dBFS)</h2>
-            </div>
-            <span id="audio-db-readout" class="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-700">
-              INACTIVO • Selecciona fuente
-            </span>
-          </div>
-
-          <!-- Barra Vúmetro Real -->
-          <div class="bg-studio-bg p-3 rounded-xl border border-studio-border mb-3">
-            <div class="flex justify-between text-[10px] font-mono text-slate-500 mb-1">
-              <span>-60dB (Silencio)</span>
-              <span>-24dB</span>
-              <span class="text-emerald-400 font-bold">-12dB (Voz Óptima)</span>
-              <span class="text-amber-400">-6dB</span>
-              <span class="text-red-400">0dB (Satura)</span>
-            </div>
-            <div class="w-full h-4 bg-slate-900 rounded-full overflow-hidden p-0.5 border border-slate-800 relative">
-              <div class="absolute top-0 bottom-0 left-[60%] right-[12%] bg-emerald-500/10 border-x border-emerald-500/30 pointer-events-none"></div>
-              <div id="vu-meter-fill" class="vu-bar h-full rounded-full bg-slate-700" style="width: 0%;"></div>
-            </div>
-          </div>
-
-          <!-- Diagnóstico Real de Voz / Silencio / Saturación -->
-          <div class="grid grid-cols-3 gap-2 mb-3 text-center">
-            <div id="pill-voice" class="p-2 rounded-xl bg-studio-bg border border-studio-border">
-              <div class="text-xs font-bold text-slate-300">⏸️ Sin captura</div>
-              <div class="text-[10px] text-slate-500">Activa micro o pestaña</div>
-            </div>
-            <div id="pill-silence" class="p-2 rounded-xl bg-studio-bg border border-studio-border">
-              <div class="text-xs font-bold text-slate-300">⏱️ Detector Muteo</div>
-              <div class="text-[10px] text-slate-500">Alerta tras 8s silencio</div>
-            </div>
-            <div id="pill-clip" class="p-2 rounded-xl bg-studio-bg border border-studio-border">
-              <div class="text-xs font-bold text-slate-300">📈 Picos / Clipping</div>
-              <div class="text-[10px] text-slate-500">Alerta sobre -2 dB</div>
-            </div>
-          </div>
-
-          <!-- Botones Reales de Captura Web Audio API -->
-          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-studio-border/60">
-            <button id="btn-mic-capture" onclick="startMicAudioMonitor()" class="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-semibold transition">
-              🎙️ Monitorear Micrófono (IRL / Estudio)
-            </button>
-            <button id="btn-tab-capture" onclick="startTabAudioMonitor()" class="px-3 py-1.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 text-xs font-semibold transition">
-              🖥️ Capturar Audio de Pestaña (PC)
-            </button>
-            <button id="btn-stop-audio" onclick="stopAudioMonitor()" class="hidden ml-auto px-3 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/40 text-xs font-semibold transition">
-              ⏹️ Detener Audio
-            </button>
-          </div>
-        </div>
-
-      </section>
-
-      <!-- COLUMNA DERECHA: RADAR DEL CHAT + CHAT UNIFICADO EN VIVO (5 cols en PC) -->
-      <section id="chat-column" class="lg:col-span-5 flex flex-col bg-studio-card border border-studio-border rounded-2xl shadow-lg overflow-hidden min-h-[540px] lg:max-h-[calc(100vh-145px)]">
-
-        <!-- Cabecera del Chat -->
-        <div class="px-4 py-3 border-b border-studio-border flex items-center justify-between bg-studio-elevated/50">
-          <div class="flex items-center gap-2">
-            <span class="text-base">💬</span>
-            <h2 class="font-bold text-sm sm:text-base text-white">Chat Unificado en Vivo</h2>
-            <span id="chat-rate-badge" class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-              0 msg/min
-            </span>
-          </div>
-
-          <div class="flex items-center gap-1.5">
-            <button id="btn-yt-chat-toggle" onclick="toggleYoutubeNativeChat()" class="hidden px-2.5 py-1 rounded-lg text-xs font-semibold bg-red-600/20 border border-red-500/40 text-red-300 hover:bg-red-600/30 transition">
-              📺 Chat YT
-            </button>
-            <button onclick="clearChatFeed()" title="Limpiar mensajes" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-studio-bg border border-studio-border text-slate-400 hover:text-white transition">
-              Limpiar
-            </button>
-          </div>
-        </div>
-
-        <!-- BARRA FIJA DINÁMICA: RADAR DEL CHAT (ANALIZA MENSAJES REALES) -->
-        <div class="bg-gradient-to-b from-[#162036] to-[#131926] border-b border-cyan-500/30 p-3 shadow-md">
-          <div class="flex items-center justify-between mb-2">
-            <div class="flex items-center gap-1.5">
-              <span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
-              <span class="text-[11px] font-extrabold uppercase tracking-wider text-cyan-300">
-                Radar del Chat • Tendencias en Vivo
-              </span>
-            </div>
-            <div class="flex items-center gap-1">
-              <button onclick="cycleRadarManual(-1)" class="px-1.5 py-0.5 rounded bg-studio-bg border border-studio-border text-[10px] text-slate-300 hover:text-white">◀</button>
-              <span id="radar-counter-label" class="font-mono text-[10px] text-slate-400 px-1">0/0</span>
-              <button onclick="cycleRadarManual(1)" class="px-1.5 py-0.5 rounded bg-studio-bg border border-studio-border text-[10px] text-slate-300 hover:text-white">▶</button>
-            </div>
-          </div>
-
-          <!-- Tarjeta activa del Radar -->
-          <div id="radar-active-slot" class="min-h-[54px] flex items-center">
-            <div class="w-full text-xs text-slate-400 py-2.5 px-3 text-center bg-studio-bg/60 rounded-xl border border-studio-border">
-              Esperando mensajes reales del chat para detectar repeticiones, votos ("1"), canciones o preguntas...
-            </div>
-          </div>
-        </div>
-
-        <!-- Panel opcional de Chat Oficial de YouTube (cuando se conecta YouTube) -->
-        <div id="yt-native-chat-panel" class="hidden border-b border-studio-border bg-black h-64 relative">
-          <iframe id="yt-native-chat-iframe" class="w-full h-full border-0" src="about:blank"></iframe>
-        </div>
-
-        <!-- FLUJO DE MENSAJES REALES UNIFICADOS -->
-        <div id="chat-feed" class="flex-1 overflow-y-auto p-3 space-y-1.5 text-xs sm:text-sm scroll-smooth">
-          <div id="chat-empty-placeholder" class="h-full flex flex-col items-center justify-center text-center p-6 text-slate-500">
-            <span class="text-2xl mb-2">💬</span>
-            <p class="text-xs font-medium text-slate-400">El chat unificado está listo</p>
-            <p class="text-[11px] mt-1 max-w-xs">Conecta un canal de Twitch o Kick arriba y sus mensajes aparecerán aquí en tiempo real sin retraso.</p>
-          </div>
-        </div>
-
-        <!-- PIE DEL CHAT: CONFIGURACIÓN API YOUTUBE OPCIONAL + FILTRO -->
-        <div class="p-2.5 bg-studio-elevated/60 border-t border-studio-border flex items-center justify-between gap-2 text-[11px] text-slate-400">
-          <div class="flex items-center gap-2">
-            <span id="ws-status-summary">WebSockets: 0 activos</span>
-          </div>
-          <button onclick="toggleYtApiConfig()" class="text-slate-300 hover:text-white underline">
-            ⚙️ API YouTube (Opcional)
+        <div class="audio-source-row">
+          <label for="audioMasterSelect">Fuente analizada:</label>
+          <select id="audioMasterSelect">
+            <option value="auto">Automática (primer stream HLS activo)</option>
+          </select>
+          <button id="btnManualCapture" class="btn-secondary btn-xs" type="button" title="Solo respaldo si usas YouTube solo">
+            Captura manual
           </button>
         </div>
 
-        <!-- Cajón colapsable para clave opcional de YouTube Data API v3 -->
-        <div id="yt-api-drawer" class="hidden p-3 bg-studio-bg border-t border-studio-border space-y-2">
-          <p class="text-[11px] text-slate-400">
-            Si deseas fusionar los mensajes de YouTube dentro del Radar del Chat (además del reproductor oficial), pega tu clave gratuita de <strong>YouTube Data API v3</strong>:
-          </p>
-          <div class="flex gap-2">
-            <input id="yt-api-key-input" type="password" placeholder="AIzaSy..." class="flex-1 bg-studio-card border border-studio-border rounded-lg px-2.5 py-1.5 text-xs text-white outline-none" />
-            <button onclick="saveYtApiKey()" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold">Guardar</button>
+        <div class="db-meter-wrap">
+          <div class="db-readout">
+            <span>RMS: <strong id="rmsValue">— dBFS</strong></span>
+            <span>Pico: <strong id="peakValue">— dBFS</strong></span>
+            <span>Ruido piso: <strong id="noiseFloorValue">— dBFS</strong></span>
+          </div>
+          <div class="db-bar-track" role="meter" aria-label="Nivel de audio en decibelios">
+            <div class="db-zone-optimal" title="Zona óptima de voz: -24 a -12 dBFS"></div>
+            <div id="dbBarFill" class="db-bar-fill" style="width: 0%"></div>
+            <div id="dbPeakMarker" class="db-peak-marker" style="left: 0%"></div>
+          </div>
+          <div class="db-scale" aria-hidden="true">
+            <span>-60</span>
+            <span>-35 Bajo</span>
+            <span class="opt-lbl">-24 a -12 Óptimo</span>
+            <span>-1 Sat</span>
           </div>
         </div>
 
-      </section>
-    </main>
-  </div>
-
-  <script>
-    // =========================================================================
-    // 1. ESTADO GLOBAL DE LA APLICACIÓN (100% DATOS REALES, CERO SIMULACIONES)
-    // =========================================================================
-    const appState = {
-      viewMode: window.innerWidth < 768 ? 'irl' : 'pc',
-      voiceAlerts: false,
-      videoSaverMode: false,
-      activePlayerKey: null, // 'twitch:canal' | 'kick:canal' | 'youtube:id'
-      channels: [], // { key, platform, slug, displayName, isLive, viewers, uptime, title, chatConnected, ws, chatroomId, ytVideoId, ytChannelId, ytLiveChatId, ytNextPageToken }
-      chatHistory: [], // Mensajes de los últimos 90 segundos para el Radar
-      messageTimestamps: [], // Para calcular msg/min reales
-      radarItems: [],
-      radarIndex: 0,
-      ytApiKey: localStorage.getItem('sp_yt_api_key') || '',
-      ytNativeChatOpen: false,
-      audio: {
-        ctx: null,
-        analyser: null,
-        stream: null,
-        rafId: null,
-        mode: null, // 'mic' | 'tab'
-        silenceStart: null,
-        lastAlertTime: 0
-      }
-    };
-
-    // =========================================================================
-    // 2. UTILIDADES DE INTERFAZ Y ALERTAS POR VOZ
-    // =========================================================================
-    function showToast(message, type = 'info') {
-      const container = document.getElementById('toast-container');
-      const toast = document.createElement('div');
-      const styles = {
-        info: 'bg-slate-800/95 border-slate-600 text-white',
-        success: 'bg-emerald-950/95 border-emerald-500/50 text-emerald-200',
-        warning: 'bg-amber-950/95 border-amber-500/50 text-amber-200',
-        danger: 'bg-red-950/95 border-red-500/60 text-red-200'
-      };
-      toast.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-xl backdrop-blur-md text-xs font-semibold flex items-center justify-between gap-3 transition-all duration-300 ${styles[type] || styles.info}`;
-      toast.textContent = message;
-      container.appendChild(toast);
-
-      setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateY(8px)';
-        setTimeout(() => toast.remove(), 300);
-      }, 3400);
-    }
-
-    function speakAlert(text) {
-      if (!appState.voiceAlerts) return;
-      try {
-        if ('speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(text);
-          utter.lang = 'es-ES';
-          utter.rate = 1.08;
-          window.speechSynthesis.speak(utter);
-        }
-      } catch (e) {
-        console.warn('SpeechSynthesis no disponible:', e);
-      }
-    }
-
-    function toggleVoiceAlerts() {
-      appState.voiceAlerts = !appState.voiceAlerts;
-      const btn = document.getElementById('btn-voice-alerts');
-      const icon = document.getElementById('voice-icon');
-      const label = document.getElementById('voice-label');
-
-      if (appState.voiceAlerts) {
-        btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all bg-emerald-500/15 border-emerald-500/40 text-emerald-300';
-        icon.textContent = '🔊';
-        label.textContent = 'Alertas Voz: ON';
-        showToast('🔊 Alertas de voz activadas para audífonos.', 'success');
-        speakAlert('Alertas de voz activadas');
-      } else {
-        btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all bg-studio-card border-studio-border text-slate-300 hover:border-slate-500';
-        icon.textContent = '🔇';
-        label.textContent = 'Alertas Voz: OFF';
-        showToast('🔇 Alertas de voz desactivadas.', 'info');
-      }
-    }
-
-    function showCriticalBanner(text, voiceMessage) {
-      const banner = document.getElementById('critical-banner');
-      document.getElementById('critical-banner-text').textContent = text;
-      banner.classList.remove('hidden');
-
-      const now = Date.now();
-      if (now - appState.audio.lastAlertTime > 12000) {
-        appState.audio.lastAlertTime = now;
-        speakAlert(voiceMessage || text);
-      }
-    }
-
-    function dismissCriticalBanner() {
-      document.getElementById('critical-banner').classList.add('hidden');
-    }
-
-    // =========================================================================
-    // 3. MODO ESTUDIO (PC) VS MODO IRL (MÓVIL)
-    // =========================================================================
-    function setViewMode(mode) {
-      appState.viewMode = mode;
-      const shell = document.getElementById('app-shell');
-      const grid = document.getElementById('workspace-grid');
-      const diagCol = document.getElementById('diagnostics-column');
-      const chatCol = document.getElementById('chat-column');
-      const cardsGrid = document.getElementById('platform-cards-grid');
-      const btnPc = document.getElementById('btn-mode-pc');
-      const btnIrl = document.getElementById('btn-mode-irl');
-
-      if (mode === 'irl') {
-        btnIrl.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-600 text-white shadow';
-        btnPc.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
-
-        if (window.innerWidth >= 768) {
-          shell.classList.add('irl-frame-desktop');
-        }
-        grid.className = 'flex-1 w-full mx-auto p-3 flex flex-col gap-3.5';
-        diagCol.className = 'w-full flex flex-col gap-3.5';
-        chatCol.className = 'w-full flex flex-col bg-studio-card border border-studio-border rounded-2xl shadow-lg overflow-hidden min-h-[480px]';
-        cardsGrid.className = 'grid grid-cols-1 gap-2.5';
-      } else {
-        btnPc.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-600 text-white shadow';
-        btnIrl.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
-
-        shell.classList.remove('irl-frame-desktop');
-        grid.className = 'flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5';
-        diagCol.className = 'lg:col-span-7 flex flex-col gap-4';
-        chatCol.className = 'lg:col-span-5 flex flex-col bg-studio-card border border-studio-border rounded-2xl shadow-lg overflow-hidden min-h-[540px] lg:max-h-[calc(100vh-145px)]';
-        cardsGrid.className = 'grid grid-cols-1 sm:grid-cols-3 gap-2.5';
-      }
-    }
-
-    // =========================================================================
-    // 4. PARSEO DE ENLACES REALES (TWITCH, KICK, YOUTUBE)
-    // =========================================================================
-    function parseStreamInput(rawInput) {
-      let input = rawInput.trim();
-      if (!input) return null;
-
-      // Añadir protocolo si el usuario pegó "kick.com/canal" o "twitch.tv/canal"
-      if (!/^https?:\/\//i.test(input)) {
-        input = 'https://' + input;
-      }
-
-      try {
-        const url = new URL(input);
-        const host = url.hostname.replace(/^www\./, '').toLowerCase();
-        const pathParts = url.pathname.split('/').filter(Boolean);
-
-        // TWITCH
-        if (host === 'twitch.tv' || host === 'm.twitch.tv') {
-          const channel = pathParts[0]?.toLowerCase();
-          if (!channel) return null;
-          return {
-            key: `twitch:${channel}`,
-            platform: 'twitch',
-            slug: channel,
-            displayName: channel
-          };
-        }
-
-        // KICK
-        if (host === 'kick.com') {
-          const channel = pathParts[0]?.toLowerCase();
-          if (!channel) return null;
-          return {
-            key: `kick:${channel}`,
-            platform: 'kick',
-            slug: channel,
-            displayName: channel
-          };
-        }
-
-        // YOUTUBE
-        if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtu.be') {
-          let videoId = null;
-          let channelId = null;
-          let label = 'YouTube Live';
-
-          if (host === 'youtu.be' && pathParts[0]) {
-            videoId = pathParts[0];
-            label = `YT (${videoId})`;
-          } else if (url.searchParams.get('v')) {
-            videoId = url.searchParams.get('v');
-            label = `YT (${videoId})`;
-          } else if (pathParts[0] === 'live' && pathParts[1]) {
-            videoId = pathParts[1];
-            label = `YT (${videoId})`;
-          } else if (pathParts[0] === 'channel' && pathParts[1]) {
-            channelId = pathParts[1];
-            label = channelId;
-          } else if (pathParts[0]?.startsWith('@')) {
-            label = pathParts[0];
-          }
-
-          if (!videoId && !channelId) {
-            return { error: 'Para YouTube pega el enlace directo del video en vivo (youtube.com/watch?v=ID o youtube.com/live/ID).' };
-          }
-
-          const idToken = videoId || channelId;
-          return {
-            key: `youtube:${idToken}`,
-            platform: 'youtube',
-            slug: idToken,
-            displayName: label,
-            ytVideoId: videoId,
-            ytChannelId: channelId
-          };
-        }
-      } catch (err) {
-        return null;
-      }
-
-      return null;
-    }
-
-    function handleConnectUrl(e) {
-      e.preventDefault();
-      const input = document.getElementById('stream-url-input');
-      const parsed = parseStreamInput(input.value);
-
-      if (!parsed) {
-        showToast('⚠️ Enlace no reconocido. Usa twitch.tv/canal, kick.com/canal o youtube.com/watch?v=...', 'warning');
-        return;
-      }
-      if (parsed.error) {
-        showToast('⚠️ ' + parsed.error, 'warning');
-        return;
-      }
-
-      addChannel(parsed);
-      input.value = '';
-    }
-
-    function saveChannelsToStorage() {
-      const minimal = appState.channels.map((c) => ({
-        key: c.key,
-        platform: c.platform,
-        slug: c.slug,
-        displayName: c.displayName,
-        ytVideoId: c.ytVideoId || null,
-        ytChannelId: c.ytChannelId || null
-      }));
-      localStorage.setItem('sp_saved_channels', JSON.stringify(minimal));
-    }
-
-    function addChannel(parsed, silent = false) {
-      if (appState.channels.some((c) => c.key === parsed.key)) {
-        if (!silent) showToast(`ℹ️ ${parsed.displayName} ya está conectado.`, 'info');
-        return;
-      }
-
-      const channelObj = {
-        ...parsed,
-        isLive: null,
-        viewers: 0,
-        uptime: '--',
-        title: 'Consultando señal...',
-        chatConnected: false,
-        ws: null,
-        chatroomId: null,
-        ytLiveChatId: null,
-        ytNextPageToken: null,
-        ytPollTimer: null
-      };
-
-      appState.channels.push(channelObj);
-      if (!appState.activePlayerKey) {
-        appState.activePlayerKey = channelObj.key;
-      }
-
-      saveChannelsToStorage();
-      renderAllUI();
-      connectChannelServices(channelObj);
-
-      if (!silent) {
-        showToast(`🔗 Conectando a ${channelObj.platform.toUpperCase()}: ${channelObj.displayName}...`, 'success');
-      }
-    }
-
-    function removeChannel(key) {
-      const idx = appState.channels.findIndex((c) => c.key === key);
-      if (idx === -1) return;
-
-      const ch = appState.channels[idx];
-      if (ch.ws) {
-        try { ch.ws.close(); } catch (e) {}
-      }
-      if (ch.ytPollTimer) {
-        clearInterval(ch.ytPollTimer);
-      }
-
-      appState.channels.splice(idx, 1);
-
-      if (appState.activePlayerKey === key) {
-        appState.activePlayerKey = appState.channels[0]?.key || null;
-      }
-
-      saveChannelsToStorage();
-      renderAllUI();
-      showToast(`🗑️ Canal ${ch.displayName} desconectado.`, 'info');
-    }
-
-    // =========================================================================
-    // 5. CONEXIÓN REAL A APIS Y WEBSOCKETS (TWITCH, KICK, YOUTUBE)
-    // =========================================================================
-    async function connectChannelServices(ch) {
-      if (ch.platform === 'twitch') {
-        await fetchTwitchStatus(ch);
-        connectTwitchIRC(ch);
-      } else if (ch.platform === 'kick') {
-        await fetchKickStatusAndChat(ch);
-      } else if (ch.platform === 'youtube') {
-        ch.isLive = true;
-        ch.title = 'Transmisión de YouTube conectada';
-        renderHealthCards();
-        updateGlobalLiveStatus();
-        if (appState.ytApiKey && ch.ytVideoId) {
-          startYoutubeApiChatPolling(ch);
-        }
-      }
-    }
-
-    // --- TWITCH: Estado real (DecAPI público) + Chat WebSocket IRC anónimo ---
-    async function fetchTwitchStatus(ch) {
-      try {
-        const [vcRes, upRes, titleRes] = await Promise.all([
-          fetch(`https://decapi.me/twitch/viewercount/${encodeURIComponent(ch.slug)}`),
-          fetch(`https://decapi.me/twitch/uptime/${encodeURIComponent(ch.slug)}`),
-          fetch(`https://decapi.me/twitch/title/${encodeURIComponent(ch.slug)}`)
-        ]);
-
-        const vcText = (await vcRes.text()).trim();
-        const upText = (await upRes.text()).trim();
-        const titleText = (await titleRes.text()).trim();
-
-        const isOffline = /offline/i.test(vcText) || /offline/i.test(upText);
-        if (isOffline) {
-          ch.isLive = false;
-          ch.viewers = 0;
-          ch.uptime = 'Offline';
-        } else {
-          ch.isLive = true;
-          const parsedCount = parseInt(vcText.replace(/\D/g, ''), 10);
-          ch.viewers = isNaN(parsedCount) ? 0 : parsedCount;
-          ch.uptime = upText && !/error/i.test(upText) ? upText : 'En vivo';
-        }
-        if (titleText && !/error/i.test(titleText)) {
-          ch.title = titleText;
-        }
-      } catch (err) {
-        console.warn('Error consultando estado de Twitch:', err);
-        ch.title = 'Señal vinculada';
-      }
-
-      renderHealthCards();
-      updateGlobalLiveStatus();
-    }
-
-    function connectTwitchIRC(ch) {
-      if (ch.ws && (ch.ws.readyState === WebSocket.OPEN || ch.ws.readyState === WebSocket.CONNECTING)) {
-        return;
-      }
-
-      const ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
-      ch.ws = ws;
-
-      ws.onopen = () => {
-        const nick = 'justinfan' + Math.floor(10000 + Math.random() * 89999);
-        ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
-        ws.send('PASS SCHMOOPIIE');
-        ws.send(`NICK ${nick}`);
-        ws.send(`JOIN #${ch.slug.toLowerCase()}`);
-        ch.chatConnected = true;
-        renderHealthCards();
-        updateWsSummary();
-      };
-
-      ws.onmessage = (event) => {
-        const lines = event.data.split('\r\n');
-        for (const line of lines) {
-          if (!line) continue;
-          if (line.startsWith('PING')) {
-            ws.send('PONG :tmi.twitch.tv');
-            continue;
-          }
-          if (line.includes('PRIVMSG')) {
-            const parsed = parseTwitchIrcLine(line);
-            if (parsed) {
-              ingestRealChatMessage({
-                platform: 'twitch',
-                user: parsed.displayName,
-                color: parsed.color || '#a855f7',
-                text: parsed.message
-              });
-            }
-          }
-        }
-      };
-
-      ws.onclose = () => {
-        ch.chatConnected = false;
-        renderHealthCards();
-        updateWsSummary();
-        // Reconexión automática si el canal sigue activo
-        if (appState.channels.some((c) => c.key === ch.key)) {
-          setTimeout(() => connectTwitchIRC(ch), 4000);
-        }
-      };
-    }
-
-    function parseTwitchIrcLine(raw) {
-      try {
-        let displayName = '';
-        let color = '#a855f7';
-        let rest = raw;
-
-        if (raw.startsWith('@')) {
-          const spaceIdx = raw.indexOf(' ');
-          const tagsPart = raw.slice(1, spaceIdx);
-          rest = raw.slice(spaceIdx + 1);
-
-          tagsPart.split(';').forEach((tag) => {
-            const [k, v] = tag.split('=');
-            if (k === 'display-name' && v) displayName = v;
-            if (k === 'color' && v) color = v;
-          });
-        }
-
-        if (!displayName) {
-          const userMatch = rest.match(/^:([^!]+)!/);
-          displayName = userMatch ? userMatch[1] : 'UsuarioTW';
-        }
-
-        const msgIdx = rest.indexOf(' :', 1);
-        if (msgIdx === -1) return null;
-        const message = rest.slice(msgIdx + 2);
-
-        return { displayName, color, message };
-      } catch (e) {
-        return null;
-      }
-    }
-
-    // --- KICK: API v2 real (con respaldo CORS) + WebSocket Pusher Chatroom ---
-    async function fetchKickStatusAndChat(ch) {
-      const targetUrl = `https://kick.com/api/v2/channels/${encodeURIComponent(ch.slug)}`;
-      let data = null;
-
-      try {
-        const res = await fetch(targetUrl);
-        if (res.ok) data = await res.json();
-      } catch (e) {
-        // Fallback automático mediante proxy CORS público si el navegador bloquea la petición directa
-        try {
-          const proxyRes = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`);
-          if (proxyRes.ok) data = await proxyRes.json();
-        } catch (proxyErr) {
-          console.warn('No se pudo obtener API de Kick:', proxyErr);
-        }
-      }
-
-      if (data) {
-        ch.displayName = data.user?.username || ch.slug;
-        if (data.livestream) {
-          ch.isLive = Boolean(data.livestream.is_live);
-          ch.viewers = data.livestream.viewer_count || 0;
-          ch.title = data.livestream.session_title || 'En vivo en Kick';
-          ch.uptime = formatElapsedSince(data.livestream.created_at);
-        } else {
-          ch.isLive = false;
-          ch.viewers = 0;
-          ch.uptime = 'Offline';
-          ch.title = 'Canal desconectado actualmente';
-        }
-
-        const roomId = data.chatroom?.id;
-        if (roomId && (!ch.ws || ch.ws.readyState !== WebSocket.OPEN)) {
-          ch.chatroomId = roomId;
-          connectKickPusher(ch, roomId);
-        }
-      } else {
-        ch.title = 'Reproductor Kick vinculado';
-      }
-
-      renderHealthCards();
-      updateGlobalLiveStatus();
-    }
-
-    function connectKickPusher(ch, chatroomId) {
-      if (ch.ws && (ch.ws.readyState === WebSocket.OPEN || ch.ws.readyState === WebSocket.CONNECTING)) {
-        return;
-      }
-
-      const ws = new WebSocket(
-        'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0-rc2&flash=false'
-      );
-      ch.ws = ws;
-
-      ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            event: 'pusher:subscribe',
-            data: { auth: '', channel: `chatrooms.${chatroomId}.v2` }
-          })
-        );
-        ch.chatConnected = true;
-        renderHealthCards();
-        updateWsSummary();
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const packet = JSON.parse(event.data);
-          if (packet.event === 'pusher:ping') {
-            ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
-            return;
-          }
-          if (packet.event === 'App\\Events\\ChatMessageEvent') {
-            const payload = typeof packet.data === 'string' ? JSON.parse(packet.data) : packet.data;
-            const cleanText = (payload.content || '').replace(/\[emote:\d+:([^\]]+)\]/g, ':$1:');
-            ingestRealChatMessage({
-              platform: 'kick',
-              user: payload.sender?.username || 'UsuarioKick',
-              color: payload.sender?.identity?.color || '#53FC18',
-              text: cleanText
-            });
-          }
-        } catch (err) {
-          // Ignorar paquetes de control no JSON
-        }
-      };
-
-      ws.onclose = () => {
-        ch.chatConnected = false;
-        renderHealthCards();
-        updateWsSummary();
-        if (appState.channels.some((c) => c.key === ch.key)) {
-          setTimeout(() => connectKickPusher(ch, chatroomId), 4000);
-        }
-      };
-    }
-
-    // --- YOUTUBE: Polling opcional con YouTube Data API v3 ---
-    async function startYoutubeApiChatPolling(ch) {
-      if (!appState.ytApiKey || !ch.ytVideoId) return;
-      try {
-        const res = await fetch(
-          `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(
-            ch.ytVideoId
-          )}&key=${encodeURIComponent(appState.ytApiKey)}`
-        );
-        const json = await res.json();
-        const item = json.items?.[0];
-        if (!item) return;
-
-        ch.title = item.snippet?.title || ch.title;
-        ch.viewers = parseInt(item.liveStreamingDetails?.concurrentViewers || '0', 10);
-        ch.ytLiveChatId = item.liveStreamingDetails?.activeLiveChatId || null;
-        renderHealthCards();
-        updateGlobalLiveStatus();
-
-        if (ch.ytLiveChatId) {
-          ch.chatConnected = true;
-          updateWsSummary();
-          ch.ytPollTimer = setInterval(() => pollYoutubeMessages(ch), 4500);
-        }
-      } catch (e) {
-        console.warn('Error iniciando API YouTube:', e);
-      }
-    }
-
-    async function pollYoutubeMessages(ch) {
-      if (!ch.ytLiveChatId || !appState.ytApiKey) return;
-      try {
-        let url = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(
-          ch.ytLiveChatId
-        )}&part=snippet,authorDetails&key=${encodeURIComponent(appState.ytApiKey)}`;
-        if (ch.ytNextPageToken) url += `&pageToken=${encodeURIComponent(ch.ytNextPageToken)}`;
-
-        const res = await fetch(url);
-        const data = await res.json();
-        if (data.nextPageToken) ch.ytNextPageToken = data.nextPageToken;
-
-        (data.items || []).forEach((item) => {
-          ingestRealChatMessage({
-            platform: 'youtube',
-            user: item.authorDetails?.displayName || 'UsuarioYT',
-            color: '#f87171',
-            text: item.snippet?.displayMessage || ''
-          });
-        });
-      } catch (e) {
-        console.warn('Error leyendo chat YT:', e);
-      }
-    }
-
-    function formatElapsedSince(isoString) {
-      if (!isoString) return 'En vivo';
-      const start = new Date(isoString).getTime();
-      if (isNaN(start)) return 'En vivo';
-      const diffSec = Math.max(0, Math.floor((Date.now() - start) / 1000));
-      const h = Math.floor(diffSec / 3600);
-      const m = Math.floor((diffSec % 3600) / 60);
-      return `${h}h ${m}m`;
-    }
-
-    async function refreshAllStreams() {
-      if (appState.channels.length === 0) {
-        showToast('ℹ️ Pega un enlace primero para actualizar sus datos.', 'info');
-        return;
-      }
-      for (const ch of appState.channels) {
-        if (ch.platform === 'twitch') await fetchTwitchStatus(ch);
-        if (ch.platform === 'kick') await fetchKickStatusAndChat(ch);
-      }
-      showToast('↻ Datos de transmisión actualizados.', 'success');
-    }
-
-    // Actualización periódica automática cada 25 segundos
-    setInterval(() => {
-      appState.channels.forEach((ch) => {
-        if (ch.platform === 'twitch') fetchTwitchStatus(ch);
-        if (ch.platform === 'kick') fetchKickStatusAndChat(ch);
-      });
-    }, 25000);
-
-    // =========================================================================
-    // 6. RENDERIZADO DE TARJETAS, REPRODUCTOR REAL Y MODO AHORRO IRL
-    // =========================================================================
-    function renderAllUI() {
-      renderConnectedPills();
-      renderHealthCards();
-      renderVideoPlayers();
-      updateGlobalLiveStatus();
-      updateWsSummary();
-    }
-
-    function renderConnectedPills() {
-      const container = document.getElementById('connected-pills');
-      if (appState.channels.length === 0) {
-        container.innerHTML = `<span class="text-xs text-slate-500 italic">Sin canales conectados</span>`;
-        return;
-      }
-
-      const badges = {
-        twitch: { dot: '#9146FF', style: 'bg-purple-500/15 text-purple-200 border-purple-500/40', short: 'TW' },
-        kick: { dot: '#53FC18', style: 'bg-emerald-500/15 text-emerald-200 border-emerald-500/40', short: 'KICK' },
-        youtube: { dot: '#FF0000', style: 'bg-red-500/15 text-red-200 border-red-500/40', short: 'YT' }
-      };
-
-      container.innerHTML = appState.channels
-        .map((ch) => {
-          const b = badges[ch.platform];
-          return `
-            <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold border whitespace-nowrap ${b.style}">
-              <span class="w-2 h-2 rounded-full" style="background-color:${b.dot}"></span>
-              <span>${b.short}: ${escapeHtml(ch.displayName)}</span>
-              <button onclick="removeChannel('${ch.key}')" class="ml-1 hover:text-white font-bold px-1 rounded" title="Desconectar">×</button>
-            </div>
-          `;
-        })
-        .join('');
-    }
-
-    function renderHealthCards() {
-      const grid = document.getElementById('platform-cards-grid');
-      if (appState.channels.length === 0) {
-        grid.innerHTML = `
-          <div class="sm:col-span-3 rounded-xl border border-dashed border-studio-border bg-studio-bg/60 p-5 text-center">
-            <p class="text-xs sm:text-sm text-slate-300 font-medium mb-1">Pega un enlace de Twitch, Kick o YouTube arriba</p>
-            <p class="text-[11px] text-slate-500">Se verificará automáticamente si está en vivo, sus espectadores reales y se conectará al chat en directo.</p>
-          </div>
-        `;
-        return;
-      }
-
-      const platNames = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' };
-
-      grid.innerHTML = appState.channels
-        .map((ch) => {
-          const statusBadge =
-            ch.isLive === true
-              ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400">● EN VIVO</span>`
-              : ch.isLive === false
-              ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-800 text-slate-400">Offline</span>`
-              : `<span class="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300">Verificando...</span>`;
-
-          const chatBadge = ch.chatConnected
-            ? `<span class="text-emerald-400 font-bold">WS Activo</span>`
-            : ch.platform === 'youtube'
-            ? `<span class="text-slate-300">Oficial</span>`
-            : `<span class="text-amber-400">Conectando</span>`;
-
-          return `
-            <div onclick="selectActivePlayer('${ch.key}')" class="cursor-pointer p-3 rounded-xl border transition-all ${
-              appState.activePlayerKey === ch.key
-                ? 'border-emerald-500/50 bg-studio-bg'
-                : 'border-studio-border bg-studio-bg/70 hover:border-slate-600'
-            }">
-              <div class="flex items-center justify-between mb-1.5">
-                <span class="font-bold text-xs sm:text-sm text-white">${platNames[ch.platform]} • ${escapeHtml(ch.displayName)}</span>
-                ${statusBadge}
-              </div>
-              <div class="text-[11px] text-slate-400 truncate mb-2" title="${escapeHtml(ch.title)}">${escapeHtml(ch.title)}</div>
-              <div class="grid grid-cols-3 gap-1 pt-2 border-t border-slate-800/80 font-mono text-[11px]">
-                <div>
-                  <span class="text-slate-500 block text-[9px]">VIEWERS</span>
-                  <span class="text-slate-200 font-bold">${ch.viewers.toLocaleString('es-ES')}</span>
-                </div>
-                <div>
-                  <span class="text-slate-500 block text-[9px]">TIEMPO</span>
-                  <span class="text-slate-200 font-bold">${escapeHtml(ch.uptime)}</span>
-                </div>
-                <div>
-                  <span class="text-slate-500 block text-[9px]">CHAT</span>
-                  ${chatBadge}
-                </div>
-              </div>
-            </div>
-          `;
-        })
-        .join('');
-    }
-
-    function updateGlobalLiveStatus() {
-      const total = appState.channels.reduce((acc, c) => acc + (c.viewers || 0), 0);
-      document.getElementById('total-viewers').textContent = total.toLocaleString('es-ES');
-
-      const badge = document.getElementById('global-live-badge');
-      const dot = document.getElementById('global-live-dot');
-      const text = document.getElementById('global-live-text');
-
-      if (appState.channels.some((c) => c.isLive)) {
-        badge.className = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
-        dot.className = 'relative w-2 h-2 rounded-full bg-emerald-500 live-dot';
-        text.textContent = 'CONECTADO';
-      } else if (appState.channels.length > 0) {
-        badge.className = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30';
-        dot.className = 'relative w-2 h-2 rounded-full bg-amber-400';
-        text.textContent = 'VINCULADO';
-      } else {
-        badge.className = 'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
-        dot.className = 'relative w-2 h-2 rounded-full bg-slate-500';
-        text.textContent = 'EN ESPERA';
-      }
-    }
-
-    function selectActivePlayer(key) {
-      appState.activePlayerKey = key;
-      renderHealthCards();
-      renderVideoPlayers();
-    }
-
-    function buildEmbedUrl(ch) {
-      const currentHost = window.location.hostname || 'localhost';
-      if (ch.platform === 'twitch') {
-        // Incluye dinámicamente el dominio actual + dominios de GitHub Pages para evitar errores de parent
-        const parents = Array.from(new Set([currentHost, 'angelcruz3102-hub.github.io', 'localhost']))
-          .map((p) => `parent=${encodeURIComponent(p)}`)
-          .join('&');
-        return `https://player.twitch.tv/?channel=${encodeURIComponent(ch.slug)}&${parents}&muted=true`;
-      }
-      if (ch.platform === 'kick') {
-        return `https://player.kick.com/${encodeURIComponent(ch.slug)}`;
-      }
-      if (ch.platform === 'youtube') {
-        if (ch.ytVideoId) {
-          return `https://www.youtube.com/embed/${encodeURIComponent(ch.ytVideoId)}?autoplay=1&mute=1`;
-        }
-        if (ch.ytChannelId) {
-          return `https://www.youtube.com/embed/live_stream?channel=${encodeURIComponent(ch.ytChannelId)}&autoplay=1&mute=1`;
-        }
-      }
-      return 'about:blank';
-    }
-
-    function renderVideoPlayers() {
-      const wrapper = document.getElementById('video-preview-wrapper');
-      const emptyState = document.getElementById('video-empty-state');
-      const iframesBox = document.getElementById('video-iframes-container');
-      const tabsContainer = document.getElementById('player-tabs');
-      const ytChatBtn = document.getElementById('btn-yt-chat-toggle');
-
-      // Mostrar botón de Chat YT si hay un canal de YouTube conectado
-      const ytChannel = appState.channels.find((c) => c.platform === 'youtube' && c.ytVideoId);
-      if (ytChannel) {
-        ytChatBtn.classList.remove('hidden');
-        const host = window.location.hostname || 'localhost';
-        const ytChatSrc = `https://www.youtube.com/live_chat?v=${encodeURIComponent(ytChannel.ytVideoId)}&embed_domain=${encodeURIComponent(host)}`;
-        const ytFrame = document.getElementById('yt-native-chat-iframe');
-        if (ytFrame.src !== ytChatSrc) ytFrame.src = ytChatSrc;
-      } else {
-        ytChatBtn.classList.add('hidden');
-        document.getElementById('yt-native-chat-panel').classList.add('hidden');
-      }
-
-      if (appState.videoSaverMode) {
-        wrapper.classList.add('hidden');
-        iframesBox.innerHTML = '';
-        return;
-      } else {
-        wrapper.classList.remove('hidden');
-      }
-
-      if (appState.channels.length === 0) {
-        emptyState.classList.remove('hidden');
-        iframesBox.classList.add('hidden');
-        iframesBox.innerHTML = '';
-        tabsContainer.classList.add('hidden');
-        return;
-      }
-
-      emptyState.classList.add('hidden');
-      iframesBox.classList.remove('hidden');
-
-      // Pestañas si hay más de 1 canal
-      if (appState.channels.length > 1) {
-        tabsContainer.classList.remove('hidden');
-        tabsContainer.classList.add('flex');
-        tabsContainer.innerHTML = appState.channels
-          .map(
-            (ch) => `
-            <button onclick="selectActivePlayer('${ch.key}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
-              appState.activePlayerKey === ch.key
-                ? 'bg-emerald-600 text-white'
-                : 'text-slate-400 hover:text-white'
-            }">
-              ${ch.platform.toUpperCase()}
-            </button>
-          `
-          )
-          .join('');
-      } else {
-        tabsContainer.classList.add('hidden');
-      }
-
-      const activeCh = appState.channels.find((c) => c.key === appState.activePlayerKey) || appState.channels[0];
-      const embedUrl = buildEmbedUrl(activeCh);
-
-      // Evitar recargar el iframe si ya está mostrando el mismo canal
-      if (iframesBox.dataset.currentUrl !== embedUrl) {
-        iframesBox.dataset.currentUrl = embedUrl;
-        iframesBox.innerHTML = `
-          <iframe
-            src="${embedUrl}"
-            class="w-full h-full border-0"
-            allow="autoplay; fullscreen; picture-in-picture"
-            allowfullscreen>
-          </iframe>
-        `;
-      }
-    }
-
-    function toggleVideoSaver() {
-      appState.videoSaverMode = !appState.videoSaverMode;
-      const notice = document.getElementById('video-collapsed-notice');
-      const btnText = document.getElementById('power-saver-text');
-      const iframesBox = document.getElementById('video-iframes-container');
-
-      if (appState.videoSaverMode) {
-        iframesBox.dataset.currentUrl = '';
-        iframesBox.innerHTML = '';
-        notice.classList.remove('hidden');
-        btnText.textContent = '🎥 Reactivar Video';
-        showToast('🔋 Video apagado: Ahorrando datos móviles y batería.', 'warning');
-      } else {
-        notice.classList.add('hidden');
-        btnText.textContent = '🔋 Modo Ahorro IRL (Apagar Video)';
-        showToast('🎥 Previsualización de video reactivada.', 'success');
-      }
-      renderVideoPlayers();
-    }
-
-    function toggleYoutubeNativeChat() {
-      appState.ytNativeChatOpen = !appState.ytNativeChatOpen;
-      const panel = document.getElementById('yt-native-chat-panel');
-      if (appState.ytNativeChatOpen) panel.classList.remove('hidden');
-      else panel.classList.add('hidden');
-    }
-
-    function toggleYtApiConfig() {
-      const drawer = document.getElementById('yt-api-drawer');
-      drawer.classList.toggle('hidden');
-      document.getElementById('yt-api-key-input').value = appState.ytApiKey;
-    }
-
-    function saveYtApiKey() {
-      const key = document.getElementById('yt-api-key-input').value.trim();
-      appState.ytApiKey = key;
-      localStorage.setItem('sp_yt_api_key', key);
-      document.getElementById('yt-api-drawer').classList.add('hidden');
-      showToast(key ? '✅ Clave API de YouTube guardada.' : 'ℹ️ Clave API eliminada.', 'success');
-
-      appState.channels
-        .filter((c) => c.platform === 'youtube')
-        .forEach((c) => startYoutubeApiChatPolling(c));
-    }
-
-    // =========================================================================
-    // 7. CHAT UNIFICADO EN VIVO + RADAR DE TENDENCIAS REALES
-    // =========================================================================
-    function updateWsSummary() {
-      const activeCount = appState.channels.filter((c) => c.chatConnected).length;
-      document.getElementById('ws-status-summary').textContent = `WebSockets: ${activeCount} activos`;
-    }
-
-    function ingestRealChatMessage({ platform, user, color, text }) {
-      if (!text || !text.trim()) return;
-      const now = Date.now();
-
-      // Eliminar placeholder inicial
-      const placeholder = document.getElementById('chat-empty-placeholder');
-      if (placeholder) placeholder.remove();
-
-      // Registrar timestamp para calcular mensajes por minuto reales
-      appState.messageTimestamps.push(now);
-
-      // Guardar en historial deslizante (últimos 90 segundos) para el Radar del Chat
-      appState.chatHistory.push({
-        time: now,
-        platform,
-        user: user.toLowerCase(),
-        rawText: text.trim()
-      });
-
-      // Renderizar mensaje en el flujo unificado
-      const feed = document.getElementById('chat-feed');
-      const badges = {
-        twitch: { label: 'TW', cls: 'bg-purple-600 text-white' },
-        kick: { label: 'K', cls: 'bg-emerald-500 text-slate-950' },
-        youtube: { label: 'YT', cls: 'bg-red-600 text-white' }
-      };
-      const b = badges[platform] || badges.twitch;
-
-      const row = document.createElement('div');
-      row.className = 'flex items-start gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/[0.03] transition';
-      row.innerHTML = `
-        <span class="mt-0.5 shrink-0 px-1.5 py-0.5 rounded text-[9px] font-extrabold ${b.cls}">${b.label}</span>
-        <div class="leading-snug break-words min-w-0">
-          <span class="font-bold mr-1.5" style="color:${escapeHtml(color)}">${escapeHtml(user)}:</span>
-          <span class="text-slate-200">${escapeHtml(text)}</span>
+        <div class="audio-checks">
+          <div id="chkMute" class="check-box neutral"><span>Silencio / Mute</span><strong>—</strong></div>
+          <div id="chkLevel" class="check-box neutral"><span>Nivel de Voz</span><strong>—</strong></div>
+          <div id="chkClip" class="check-box neutral"><span>Saturación</span><strong>—</strong></div>
+          <div id="chkNoise" class="check-box neutral"><span>Interferencia</span><strong>—</strong></div>
         </div>
-      `;
+      </article>
 
-      const isAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
-      feed.appendChild(row);
-
-      while (feed.children.length > 120) {
-        feed.removeChild(feed.firstChild);
-      }
-      if (isAtBottom) {
-        feed.scrollTop = feed.scrollHeight;
-      }
-
-      recomputeChatRadar();
-    }
-
-    function clearChatFeed() {
-      const feed = document.getElementById('chat-feed');
-      feed.innerHTML = '';
-      appState.chatHistory = [];
-      appState.radarItems = [];
-      renderRadarSlot();
-      showToast('🧹 Historial de chat limpiado.', 'info');
-    }
-
-    // Analizador real de patrones repetitivos, votos, canciones y preguntas
-    function recomputeChatRadar() {
-      const cutoff = Date.now() - 90000; // Ventana real de 90 segundos
-      appState.chatHistory = appState.chatHistory.filter((m) => m.time >= cutoff);
-
-      const phraseGroups = new Map(); // normalized -> { count, users: Set, sample, isQuestion, isSong }
-
-      for (const msg of appState.chatHistory) {
-        const clean = msg.rawText
-          .toLowerCase()
-          .replace(/\s+/g, ' ')
-          .replace(/(.)\1{3,}/g, '$1$1') // Normaliza "11111" -> "11" o "siiii" -> "sii"
-          .trim();
-
-        if (!clean) continue;
-
-        const isSong =
-          clean.startsWith('!cancion') ||
-          clean.startsWith('!song') ||
-          clean.startsWith('!sr') ||
-          /\b(pon|pongan|cancion|canción|musica|música|tema)\b/.test(clean);
-
-        const isQuestion =
-          msg.rawText.includes('?') ||
-          /^(que|qué|como|cómo|cuando|cuándo|donde|dónde|quien|quién|por que|por qué|cual|cuál)\b/.test(clean);
-
-        if (!phraseGroups.has(clean)) {
-          phraseGroups.set(clean, {
-            count: 0,
-            users: new Set(),
-            sample: msg.rawText,
-            isQuestion,
-            isSong
-          });
-        }
-        const entry = phraseGroups.get(clean);
-        entry.count++;
-        entry.users.add(msg.user);
-      }
-
-      const detected = [];
-
-      phraseGroups.forEach((info, key) => {
-        // Destaca si al menos 2 usuarios distintos repiten algo, o si es una petición/pregunta clara con repetición
-        if (info.users.size >= 2 || info.count >= 3) {
-          if (info.isSong) {
-            detected.push({
-              icon: '🎵',
-              label: `Piden canción: "${info.sample}"`,
-              subtext: `${info.count} mensajes (${info.users.size} usuarios) en el último minuto`,
-              count: info.count,
-              accent: 'border-purple-500/45 bg-purple-500/15 text-purple-100'
-            });
-          } else if (info.isQuestion) {
-            detected.push({
-              icon: '❓',
-              label: `Pregunta frecuente: "${info.sample}"`,
-              subtext: `${info.users.size} espectadores preguntan lo mismo`,
-              count: info.count,
-              accent: 'border-cyan-500/45 bg-cyan-500/15 text-cyan-100'
-            });
-          } else {
-            detected.push({
-              icon: '🔥',
-              label: `${info.count}x pusieron: "${info.sample}"`,
-              subtext: `Repetido por ${info.users.size} personas ahora mismo`,
-              count: info.count,
-              accent: 'border-amber-500/45 bg-amber-500/15 text-amber-100'
-            });
-          }
-        }
-      });
-
-      // Ordenar por mayor repetición
-      detected.sort((a, b) => b.count - a.count);
-      appState.radarItems = detected.slice(0, 6);
-      if (appState.radarIndex >= appState.radarItems.length) {
-        appState.radarIndex = 0;
-      }
-      renderRadarSlot();
-    }
-
-    function renderRadarSlot() {
-      const slot = document.getElementById('radar-active-slot');
-      const counter = document.getElementById('radar-counter-label');
-
-      if (appState.radarItems.length === 0) {
-        counter.textContent = '0/0';
-        slot.innerHTML = `
-          <div class="w-full text-xs text-slate-400 py-2.5 px-3 text-center bg-studio-bg/60 rounded-xl border border-studio-border">
-            Analizando chat en vivo... Cuando varias personas repitan un voto ("1"), canción o pregunta, aparecerá aquí.
+      <!-- Previsualización + Video + Hype -->
+      <article class="card" id="videoCard">
+        <div class="card-header">
+          <h2>🎬 Video, Red & Hype</h2>
+          <div class="card-actions">
+            <button id="btnEcoMode" class="btn-toggle" type="button">🔋 Modo Ahorro IRL: OFF</button>
+            <button id="btnMarkMoment" class="btn-secondary btn-xs" type="button">🚩 Marcar momento</button>
           </div>
-        `;
-        return;
-      }
+        </div>
 
-      const item = appState.radarItems[appState.radarIndex] || appState.radarItems[0];
-      counter.textContent = `${appState.radarIndex + 1}/${appState.radarItems.length}`;
+        <div class="preview-stage" id="previewStage">
+          <div id="videoPlaceholder" class="video-placeholder">
+            Sin señal de video activa
+          </div>
+          <div id="videoContainer" class="video-container hidden"></div>
+          <div id="adOverlay" class="ad-banner hidden">⏸️ EN ANUNCIO — Alertas de audio/video pausadas</div>
+        </div>
 
-      slot.innerHTML = `
-        <div class="radar-pop w-full rounded-xl border px-3 py-2 flex items-center justify-between gap-2 ${item.accent}">
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="text-base shrink-0">${item.icon}</span>
-            <div class="min-w-0">
-              <div class="font-bold text-xs sm:text-[13px] truncate">${escapeHtml(item.label)}</div>
-              <div class="text-[10px] opacity-80 truncate">${escapeHtml(item.subtext)}</div>
+        <div class="video-metrics-row">
+          <div class="metric-mini"><span>Imagen</span><strong id="vidFreezeState">—</strong></div>
+          <div class="metric-mini"><span>FPS / Perdidos</span><strong id="vidFpsState">—</strong></div>
+          <div class="metric-mini"><span>Bitrate / Latencia</span><strong id="vidNetState">—</strong></div>
+          <div class="metric-mini">
+            <span>Hype (0–100)</span>
+            <strong id="hypeScore">—</strong>
+          </div>
+        </div>
+
+        <!-- Marcadores de Hype -->
+        <div class="markers-bar">
+          <span class="markers-title">Marcadores (<span id="markersCount">0</span>):</span>
+          <div id="markersList" class="markers-chips"></div>
+          <button id="btnExportCsv" class="btn-secondary btn-xs" type="button">CSV</button>
+          <button id="btnExportJson" class="btn-secondary btn-xs" type="button">JSON</button>
+          <button id="btnTwitchClip" class="btn-secondary btn-xs hidden" type="button">Clip Twitch</button>
+        </div>
+      </article>
+
+      <!-- Diagnóstico de Conectores & Sala Moderadores -->
+      <article class="card studio-only" id="diagCard">
+        <div class="card-header">
+          <h2>🛠️ Diagnóstico de Conectores & Sala Moderadores</h2>
+          <button id="btnCreateRoom" class="btn-primary btn-xs" type="button">🔗 Crear sala moderador</button>
+        </div>
+        <div id="roomShareBox" class="room-box hidden"></div>
+        <div id="diagnosticsTable" class="diag-list">
+          <div class="empty-state">Ningún conector inicializado todavía.</div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Columna Derecha / Inferior: Chat Unificado + Radar -->
+    <section class="panel-column col-chat">
+      <article class="card chat-card">
+        <div class="card-header">
+          <h2>💬 Chat & Radar en Vivo</h2>
+          <div class="chat-stats">
+            <span id="chatRateBadge" class="pill">0 msg/min</span>
+            <span id="chatUniqueBadge" class="pill">0 únicos</span>
+            <button id="btnClearChat" class="btn-secondary btn-xs" type="button">Limpiar</button>
+          </div>
+        </div>
+
+        <!-- Radar Fijo Superior -->
+        <div class="radar-box" aria-label="Radar de tendencias del chat">
+          <div class="radar-top">
+            <span class="radar-label">📡 RADAR DEL CHAT (45 s)</span>
+            <div class="radar-controls">
+              <span id="radarCounter">0/0</span>
+              <button id="btnRadarPrev" class="btn-xs" type="button" aria-label="Anterior">◀</button>
+              <button id="btnRadarNext" class="btn-xs" type="button" aria-label="Siguiente">▶</button>
             </div>
           </div>
-          <span class="shrink-0 font-mono text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-black/35">
-            ${item.count}x
-          </span>
+          <div id="radarActiveCard" class="radar-content empty">
+            Esperando mensajes repetidos (votos "1", canciones, preguntas)...
+          </div>
+          <div class="radar-progress"><div id="radarProgressFill" class="radar-progress-fill"></div></div>
         </div>
-      `;
-    }
 
-    function cycleRadarManual(dir) {
-      if (appState.radarItems.length <= 1) return;
-      appState.radarIndex = (appState.radarIndex + dir + appState.radarItems.length) % appState.radarItems.length;
-      renderRadarSlot();
-    }
+        <!-- Contenedor Alternativo para Embed Chat YouTube si no hay API key -->
+        <div id="ytEmbedChatBox" class="yt-embed-box hidden"></div>
 
-    // Rotación automática del Radar cada 5 segundos cuando hay múltiples tendencias
-    setInterval(() => {
-      if (appState.radarItems.length > 1) {
-        appState.radarIndex = (appState.radarIndex + 1) % appState.radarItems.length;
-        renderRadarSlot();
-      }
-    }, 5000);
+        <!-- Lista de Mensajes Unificados -->
+        <div id="chatFeed" class="chat-feed" role="log" aria-live="polite">
+          <div class="empty-state">Los mensajes de Twitch, Kick y YouTube aparecerán aquí unificados.</div>
+        </div>
+        <button id="btnResumeScroll" class="btn-scroll-resume hidden" type="button">↓ Nuevos mensajes</button>
+      </article>
+    </section>
+  </main>
 
-    // Cálculo real de mensajes por minuto
-    setInterval(() => {
-      const cutoff = Date.now() - 60000;
-      appState.messageTimestamps = appState.messageTimestamps.filter((t) => t >= cutoff);
-      document.getElementById('chat-rate-badge').textContent = `${appState.messageTimestamps.length} msg/min`;
-      recomputeChatRadar();
-    }, 3000);
+  <!-- Modal de Configuración (Worker, Kick ID, YouTube BYOK, Alertas, iOS) -->
+  <dialog id="settingsModal" class="modal">
+    <form method="dialog" class="modal-card">
+      <div class="modal-header">
+        <h2>⚙️ Configuración de Conectores y Alertas</h2>
+        <button id="btnCloseSettings" class="btn-icon" type="submit">✕</button>
+      </div>
 
-    // =========================================================================
-    // 8. MONITOR DE AUDIO REAL (WEB AUDIO API)
-    // =========================================================================
-    async function startMicAudioMonitor() {
-      try {
-        stopAudioMonitor(true);
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-        });
-        initAudioAnalyser(stream, 'mic');
-        showToast('🎙️ Monitoreando micrófono real en decibelios.', 'success');
-      } catch (err) {
-        showToast('⚠️ No se pudo acceder al micrófono. Verifica los permisos del navegador.', 'danger');
-      }
-    }
+      <div class="modal-body">
+        <fieldset class="cfg-group">
+          <legend>1. Cloudflare Worker (Opcional — para Kick auto y HLS sin CORS)</legend>
+          <label>URL de tu Worker:
+            <input id="cfgWorkerUrl" type="url" placeholder="https://streampulse-worker.tu-subdominio.workers.dev" />
+          </label>
+          <small>Si no tienes Worker aún, Twitch funciona igual y Kick acepta ID manual abajo.</small>
+        </fieldset>
 
-    async function startTabAudioMonitor() {
-      try {
-        stopAudioMonitor(true);
-        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-        // Detener pista de video inmediatamente; solo necesitamos el audio real del directo
-        stream.getVideoTracks().forEach((t) => t.stop());
+        <fieldset class="cfg-group">
+          <legend>2. Kick — Plan B (ID de Chatroom manual si falla el Worker)</legend>
+          <div class="inline-grid">
+            <input id="cfgKickSlug" type="text" placeholder="Canal (ej. westcol)" />
+            <input id="cfgKickChatId" type="number" placeholder="Chatroom ID (ej. 123456)" />
+            <button id="btnSaveKickId" class="btn-secondary btn-sm" type="button">Guardar ID</button>
+          </div>
+          <small>Instrucción rápida: abre <code>view-source:https://kick.com/api/v2/channels/TU_CANAL</code> y copia el número junto a <code>"chatroom":{"id":</code>.</small>
+        </fieldset>
 
-        if (stream.getAudioTracks().length === 0) {
-          showToast('⚠️ No compartiste el audio de la pestaña. Marca "Compartir audio" al elegir.', 'warning');
-          return;
-        }
-        initAudioAnalyser(stream, 'tab');
-        showToast('🖥️ Analizando audio real de la pestaña seleccionada.', 'success');
-      } catch (err) {
-        showToast('ℹ️ Captura de audio de pestaña cancelada.', 'info');
-      }
-    }
+        <fieldset class="cfg-group">
+          <legend>3. YouTube Data API v3 (BYOK — Opcional)</legend>
+          <label>Tu API Key (solo se guarda en tu navegador):
+            <input id="cfgYtApiKey" type="password" placeholder="AIzaSy..." />
+          </label>
+          <div id="ytQuotaDisplay" class="quota-bar">Cuota estimada hoy: 0 / 10,000 unidades (0%)</div>
+          <details class="guide-details">
+            <summary>Guía en 3 pasos para obtener y proteger tu clave</summary>
+            <ol>
+              <li>Entra a <strong>Google Cloud Console</strong>, crea un proyecto y habilita <em>YouTube Data API v3</em>.</li>
+              <li>En <em>Credenciales → Crear credenciales → Clave de API</em>, copia tu clave.</li>
+              <li>Edita la clave y restríngela por <strong>Referentes HTTP</strong> a <code>https://tu-usuario.github.io/*</code> y por API solo a <em>YouTube Data API v3</em>.</li>
+            </ol>
+          </details>
+        </fieldset>
 
-    function initAudioAnalyser(stream, mode) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      source.connect(analyser);
+        <fieldset class="cfg-group">
+          <legend>4. Alertas Inteligentes IRL y Notificaciones Externas</legend>
+          <label class="checkbox-line">
+            <input id="cfgVoiceAlerts" type="checkbox" checked />
+            Activar alertas por voz (speechSynthesis en español) y vibración
+          </label>
+          <label>Topic de ntfy.sh (opcional, ej. <code>streampulse-angel-99</code>):
+            <input id="cfgNtfyTopic" type="text" placeholder="mi-topic-secreto" />
+          </label>
+          <div class="inline-grid-2">
+            <input id="cfgTgToken" type="password" placeholder="Telegram Bot Token (opcional)" />
+            <input id="cfgTgChatId" type="text" placeholder="Telegram Chat ID" />
+          </div>
+          <label>Token OAuth Twitch opcional (para crear clips con scope <code>clips:edit</code>):
+            <input id="cfgTwitchToken" type="password" placeholder="oauth_token_opcional" />
+          </label>
+          <div class="ios-notice">
+            <strong>Nota honesta para iPhone (iOS):</strong> Safari iOS no soporta vibración web (<code>navigator.vibrate</code>) y suspende el análisis de audio/chat si bloqueas la pantalla. Mantén la app visible con Wake Lock activo o usa un segundo teléfono para el moderador/copiloto.
+          </div>
+        </fieldset>
+      </div>
 
-      appState.audio = {
-        ctx,
-        analyser,
-        stream,
-        rafId: null,
-        mode,
-        silenceStart: null,
-        lastAlertTime: 0
-      };
-
-      document.getElementById('btn-stop-audio').classList.remove('hidden');
-      const dataArray = new Float32Array(analyser.fftSize);
-
-      function measureLoop() {
-        if (!appState.audio.analyser) return;
-        analyser.getFloatTimeDomainData(dataArray);
-
-        // Calcular RMS real y convertir a dBFS
-        let sumSquares = 0;
-        let peak = 0;
-        for (let i = 0; i < dataArray.length; i++) {
-          const v = Math.abs(dataArray[i]);
-          sumSquares += v * v;
-          if (v > peak) peak = v;
-        }
-        const rms = Math.sqrt(sumSquares / dataArray.length);
-        const db = rms > 0.00001 ? Math.max(-60, 20 * Math.log10(rms)) : -60;
-        const peakDb = peak > 0.00001 ? 20 * Math.log10(peak) : -60;
-
-        updateAudioUI(db, peakDb);
-        appState.audio.rafId = requestAnimationFrame(measureLoop);
-      }
-
-      measureLoop();
-    }
-
-    function updateAudioUI(db, peakDb) {
-      const fill = document.getElementById('vu-meter-fill');
-      const readout = document.getElementById('audio-db-readout');
-      const pillVoice = document.getElementById('pill-voice');
-      const pillSilence = document.getElementById('pill-silence');
-      const pillClip = document.getElementById('pill-clip');
-
-      // Mapear -60 dB .. 0 dB a 0% .. 100%
-      const pct = Math.min(100, Math.max(0, ((db + 60) / 60) * 100));
-      fill.style.width = `${pct.toFixed(1)}%`;
-
-      const now = Date.now();
-
-      if (peakDb > -1.5) {
-        // Saturación real detectada
-        fill.className = 'vu-bar h-full rounded-full bg-red-500';
-        readout.className = 'font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-red-500/20 text-red-300 border border-red-500/40';
-        readout.textContent = `${db.toFixed(1)} dB • SATURANDO`;
-        pillClip.className = 'p-2 rounded-xl bg-red-500/20 border border-red-500/50';
-        pillClip.innerHTML = `<div class="text-xs font-bold text-red-400">📢 Saturando</div><div class="text-[10px] text-red-200">Pico ${peakDb.toFixed(1)} dB</div>`;
-        showCriticalBanner('⚠️ AUDIO SATURANDO: Baja la ganancia del micrófono (picos cerca de 0 dB).', 'Cuidado, el audio está saturando.');
-      } else if (db < -55) {
-        // Silencio / posible muteo
-        fill.className = 'vu-bar h-full rounded-full bg-slate-600';
-        readout.className = 'font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700';
-        readout.textContent = `${db.toFixed(1)} dB • SILENCIO`;
-
-        if (!appState.audio.silenceStart) appState.audio.silenceStart = now;
-        const silentSec = Math.floor((now - appState.audio.silenceStart) / 1000);
-
-        if (silentSec >= 8) {
-          pillSilence.className = 'p-2 rounded-xl bg-red-500/20 border border-red-500/50';
-          pillSilence.innerHTML = `<div class="text-xs font-bold text-red-400">🔇 Muteado (${silentSec}s)</div><div class="text-[10px] text-red-200">Sin señal de audio</div>`;
-          showCriticalBanner(`🚨 SILENCIO DETECTADO (${silentSec}s): Revisa si el micrófono está muteado.`, 'Atención, audio muteado.');
-        } else {
-          pillSilence.className = 'p-2 rounded-xl bg-studio-bg border border-studio-border';
-          pillSilence.innerHTML = `<div class="text-xs font-bold text-slate-300">⏱️ Silencio: ${silentSec}s</div><div class="text-[10px] text-slate-500">Alerta a los 8s</div>`;
-        }
-      } else {
-        // Nivel óptimo
-        appState.audio.silenceStart = null;
-        fill.className = 'vu-bar h-full rounded-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-lime-400';
-        readout.className = 'font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
-        readout.textContent = `${db.toFixed(1)} dB • ACTIVO`;
-
-        pillVoice.className = 'p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25';
-        pillVoice.innerHTML = `<div class="text-xs font-bold text-emerald-400">✅ Señal Activa</div><div class="text-[10px] text-slate-400">${appState.audio.mode === 'mic' ? 'Micrófono en vivo' : 'Audio de pestaña'}</div>`;
-
-        pillSilence.className = 'p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25';
-        pillSilence.innerHTML = `<div class="text-xs font-bold text-emerald-400">✅ Con Audio</div><div class="text-[10px] text-slate-400">Sin corte de señal</div>`;
-
-        pillClip.className = 'p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25';
-        pillClip.innerHTML = `<div class="text-xs font-bold text-emerald-400">✅ Sin Distorsión</div><div class="text-[10px] text-slate-400">Pico ${peakDb.toFixed(1)} dB</div>`;
-      }
-    }
-
-    function stopAudioMonitor(silent = false) {
-      if (appState.audio.rafId) cancelAnimationFrame(appState.audio.rafId);
-      if (appState.audio.stream) appState.audio.stream.getTracks().forEach((t) => t.stop());
-      if (appState.audio.ctx) {
-        try { appState.audio.ctx.close(); } catch (e) {}
-      }
-      appState.audio = { ctx: null, analyser: null, stream: null, rafId: null, mode: null, silenceStart: null, lastAlertTime: 0 };
-
-      document.getElementById('btn-stop-audio').classList.add('hidden');
-      document.getElementById('vu-meter-fill').style.width = '0%';
-      document.getElementById('audio-db-readout').className = 'font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-700';
-      document.getElementById('audio-db-readout').textContent = 'INACTIVO • Selecciona fuente';
-
-      if (!silent) showToast('⏹️ Monitor de audio detenido.', 'info');
-    }
-
-    function escapeHtml(str) {
-      return String(str ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-
-    // =========================================================================
-    // 9. INICIALIZACIÓN Y RESTAURACIÓN DE CANALES GUARDADOS
-    // =========================================================================
-    window.addEventListener('DOMContentLoaded', () => {
-      if (window.innerWidth < 768) {
-        setViewMode('irl');
-      }
-
-      try {
-        const saved = JSON.parse(localStorage.getItem('sp_saved_channels') || '[]');
-        if (Array.isArray(saved) && saved.length > 0) {
-          saved.forEach((ch) => addChannel(ch, true));
-        }
-      } catch (e) {
-        console.warn('No se pudieron restaurar canales guardados:', e);
-      }
-    });
-  </script>
+      <div class="modal-footer">
+        <button id="btnSaveSettings" class="btn-primary" type="button">Guardar configuración</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
