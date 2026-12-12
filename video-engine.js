@@ -2,7 +2,7 @@ export class VideoEngine {
   constructor(onMetricsUpdate, onFault) {
     this.onMetricsUpdate = onMetricsUpdate;
     this.onFault = onFault;
-    this.players = new Map(); // sourceId -> player context
+    this.players = new Map();
     this.canvas = document.createElement('canvas');
     this.canvas.width = 32;
     this.canvas.height = 18;
@@ -10,14 +10,15 @@ export class VideoEngine {
     this.timer = setInterval(() => this.inspectAll(), 1000);
   }
 
-  mountHlsSource(source, containerEl, ecoMode, onAudioReady) {
+  mountHlsSource(source, containerEl, ecoMode, onAudioReady, useCors = true) {
     this.unmountSource(source.id);
 
     const video = document.createElement('video');
     video.playsInline = true;
-    video.muted = false;
-    video.volume = 0.05; // volumen mínimo audible interno para AnalyserNode
-    video.crossOrigin = 'anonymous';
+    video.autoplay = true;
+    video.muted = true; // Inicia silenciado para evitar bloqueo de autoplay del navegador
+    video.volume = 0.05;
+    if (useCors) video.crossOrigin = 'anonymous';
     video.dataset.sourceId = source.id;
     containerEl.appendChild(video);
 
@@ -25,6 +26,7 @@ export class VideoEngine {
       source,
       video,
       hls: null,
+      useCors,
       prevFrame: null,
       freezeSeconds: 0,
       blackSeconds: 0,
@@ -57,7 +59,6 @@ export class VideoEngine {
       hls.on(window.Hls.Events.MANIFEST_PARSED, (_evt, data) => {
         const levels = data.levels || [];
         if (levels.length > 0) {
-          // Elegir siempre la calidad más baja (160p/360p) o audio_only en modo ahorro IRL
           let chosen = 0;
           if (ecoMode) {
             const audioIdx = levels.findIndex((l) => l.height === 0 || /audio/i.test(l.name || ''));
@@ -67,7 +68,14 @@ export class VideoEngine {
           entry.bitrateKbps = Math.round((levels[chosen]?.bitrate || 0) / 1000);
         }
         video.play().catch(() => {});
-        if (onAudioReady) onAudioReady(source.id, video);
+        if (useCors && onAudioReady) onAudioReady(source.id, video);
+      });
+
+      hls.on(window.Hls.Events.ERROR, (_evt, errData) => {
+        if (errData.fatal && useCors) {
+          // Si el CDN bloquea crossOrigin, reintenta sin CORS para no perder la vista previa ni FPS
+          this.mountHlsSource(source, containerEl, ecoMode, null, false);
+        }
       });
 
       hls.on(window.Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
@@ -75,17 +83,14 @@ export class VideoEngine {
         if (lvl?.bitrate) entry.bitrateKbps = Math.round(lvl.bitrate / 1000);
       });
 
-      // Detección de marcadores de anuncio (#EXT-X-DATERANGE / stitched-ad)
       hls.on(window.Hls.Events.LEVEL_UPDATED, (_evt, data) => {
         const details = data.details;
         const rawTags = details?.dateRanges || {};
-        const hasAd = Object.values(rawTags).some((dr) =>
+        entry.adBreak = Object.values(rawTags).some((dr) =>
           /ad|stitched|amazon/i.test(String(dr.id || '') + String(dr.class || ''))
         );
-        entry.adBreak = hasAd;
       });
     } else if (source.playbackUrl) {
-      // Fallback nativo Safari iOS < 17.1
       video.src = source.playbackUrl;
       video.play().catch(() => {});
     }
@@ -172,7 +177,7 @@ export class VideoEngine {
       let freeze = false;
       let blackScreen = false;
 
-      if (!v.paused && !v.ended && v.readyState >= 2 && v.videoWidth > 0 && !entry.adBreak) {
+      if (!v.paused && !v.ended && v.readyState >= 2 && v.videoWidth > 0 && !entry.adBreak && entry.useCors) {
         try {
           this.ctx.drawImage(v, 0, 0, 32, 18);
           const pixels = this.ctx.getImageData(0, 0, 32, 18).data;
@@ -205,7 +210,6 @@ export class VideoEngine {
       if (freeze) this.onFault(sourceId, 'VIDEO_FREEZE', 'Imagen congelada en directo (>6 s)');
       if (blackScreen) this.onFault(sourceId, 'VIDEO_BLACK', 'Pantalla negra detectada (>5 s)');
 
-      // Histéresis del semáforo: entrar tras 3s/5s, salir tras 4s limpios
       const hasCritical = freeze || blackScreen;
       const hasWarning = entry.waitingCount > 2 || (entry.fps !== null && entry.fps < 15);
 
