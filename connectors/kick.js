@@ -61,9 +61,7 @@ export class KickConnector {
     if (store.config.workerUrl) {
       try {
         const base = store.config.workerUrl.replace(/\/$/, '');
-        const res = await fetch(`${base}/kick/resolve?slug=${encodeURIComponent(slug)}`, {
-          signal: AbortSignal.timeout(12000)
-        });
+        const res = await fetch(`${base}/kick/resolve?slug=${encodeURIComponent(slug)}`, { signal: AbortSignal.timeout(12000) });
         if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
         resolved = await res.json();
       } catch (err) {
@@ -107,23 +105,18 @@ export class KickConnector {
         this.source.viewers = resolved.viewers;
       }
       if (resolved.startedAt) this.source.startedAt = resolved.startedAt;
-
       if (resolved.chatroomId) {
         this.chatroomId = Number(resolved.chatroomId);
         saveKickChatId(slug, this.chatroomId);
       }
-
       if (resolved.playbackUrl && this.source.playbackUrl !== resolved.playbackUrl) {
         this.source.playbackUrl = resolved.playbackUrl;
       }
-
       this.source.status = STATUS.OK;
       this.source.errorCause = '';
-
       if (!isPoll) {
         this.cb.onPlaybackReady(this.source);
       }
-
       setDiagnostic(diagKey, {
         name: `Kick API (${slug})`,
         status: STATUS.OK,
@@ -171,11 +164,7 @@ export class KickConnector {
 
     this.ws.onmessage = (event) => {
       let frame;
-      try {
-        frame = JSON.parse(event.data);
-      } catch {
-        return;
-      }
+      try { frame = JSON.parse(event.data); } catch { return; }
 
       if (frame.event === 'pusher:connection_established') {
         this.ws.send(JSON.stringify({
@@ -228,18 +217,21 @@ export class KickConnector {
       try { this.ws.close(); } catch { /* ignore */ }
       this.ws = null;
     }
+
     this.source.chatStatus = STATUS.SIN_DATOS;
     this.source.kickChatEmbed = true;
     if (this.apiOk) {
       this.source.status = STATUS.OK;
       this.source.errorCause = '';
     }
+
     setDiagnostic(`${this.source.id}:chat`, {
       name: `Kick Chat (${this.source.slug})`,
       status: STATUS.OK,
       lastResponse: note,
       retryFn: () => this.connectPusher(this.chatroomId)
     });
+
     this.cb.onPlaybackReady(this.source);
     this.cb.onStateChange();
   }
@@ -251,7 +243,6 @@ export class KickConnector {
       const username = sender.username || 'KickUser';
       const color = sender.identity?.color || '#53fc18';
       const content = String(payload?.content || '');
-
       return {
         id: payload?.id || `${Date.now()}-${Math.random()}`,
         sourceId: this.source.id,
