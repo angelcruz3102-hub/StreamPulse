@@ -148,7 +148,7 @@ export class UIController {
     const audioSel = document.getElementById('audioMasterSelect');
     const prevSel = audioSel.value;
     chipsRow.innerHTML = '';
-    audioSel.innerHTML = '<option value="auto">Automática (primer stream HLS activo)</option>';
+    audioSel.innerHTML = '<option value="auto">Automática (primer stream activo)</option>';
 
     let hasTwitch = false;
     for (const src of store.sources.values()) {
