@@ -1,0 +1,1172 @@
+```html
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>StreamPulse — Monitor Multiplataforma & Radar de Chat</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            studio: {
+              bg: '#0b0f19',
+              card: '#111827',
+              elevated: '#1a2234',
+              border: '#232e44'
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      background-color: #0b0f19;
+      color: #f3f4f6;
+      font-family: 'Inter', sans-serif;
+      overflow-x: hidden;
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b0f19;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #28354f;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #3b4e73;
+    }
+
+    /* Simulated Broadcast Preview Canvas Animation */
+    @keyframes scanline {
+      0% { transform: translateY(-100%); }
+      100% { transform: translateY(100%); }
+    }
+    .scanline {
+      background: linear-gradient(to bottom, transparent, rgba(16, 185, 129, 0.08), transparent);
+      animation: scanline 4s linear infinite;
+    }
+
+    @keyframes pulse-ring {
+      0% { transform: scale(0.85); opacity: 0.9; }
+      70% { transform: scale(1.6); opacity: 0; }
+      100% { transform: scale(1.6); opacity: 0; }
+    }
+    .live-dot::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: 9999px;
+      background-color: #ef4444;
+      animation: pulse-ring 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+    }
+
+    /* Smooth VU Meter transitions */
+    .vu-bar {
+      transition: width 80ms ease-out, background-color 150ms ease;
+    }
+
+    /* Radar card entrance */
+    @keyframes popIn {
+      0% { opacity: 0; transform: translateY(-6px) scale(0.97); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .radar-pop {
+      animation: popIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    /* Mobile IRL Frame Shell when forced on Desktop */
+    .irl-frame-desktop {
+      max-width: 440px !important;
+      margin: 12px auto !important;
+      border: 2px solid #28354f;
+      border-radius: 28px;
+      box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255,255,255,0.04);
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-emerald-500/30 selection:text-emerald-200">
+
+  <!-- Toast / Alert Banner (Replaces alert()) -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="w-full flex-1 flex flex-col transition-all duration-300">
+
+    <!-- TOP NAVIGATION BAR -->
+    <header class="sticky top-0 z-40 bg-[#0b0f19]/95 backdrop-blur-md border-b border-studio-border px-3 sm:px-6 py-3">
+      <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+        
+        <!-- Brand & Live Badge -->
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-cyan-600 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+            <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="font-extrabold tracking-tight text-lg text-white">StreamPulse</span>
+              <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-500/15 text-red-400 border border-red-500/30">
+                <span class="relative w-2 h-2 rounded-full bg-red-500 live-dot"></span>
+                EN VIVO
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-400 hidden sm:block">Monitor Multiplataforma & Radar Inteligente de Chat</p>
+          </div>
+        </div>
+
+        <!-- View Mode Switcher (PC Studio vs Mobile IRL) -->
+        <div class="flex items-center bg-studio-card p-1 rounded-xl border border-studio-border shadow-inner">
+          <button id="btn-mode-pc" onclick="setViewMode('pc')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-600 text-white shadow">
+            <span>🖥️</span>
+            <span>Modo Estudio (PC)</span>
+          </button>
+          <button id="btn-mode-irl" onclick="setViewMode('irl')" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white">
+            <span>📱</span>
+            <span>Modo IRL (Móvil)</span>
+          </button>
+        </div>
+
+        <!-- Combined Viewers & Voice Alert Quick Toggle -->
+        <div class="flex items-center gap-2 sm:gap-3 ml-auto lg:ml-0">
+          <div class="flex items-center gap-2 bg-studio-card border border-studio-border px-3 py-1.5 rounded-xl">
+            <span class="text-xs text-slate-400">Espectadores:</span>
+            <span id="total-viewers" class="font-mono font-bold text-sm text-emerald-400">1,842</span>
+          </div>
+
+          <button id="btn-voice-alerts" onclick="toggleVoiceAlerts()" title="Lee alertas críticas en voz alta por tus audífonos" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all bg-studio-card border-studio-border text-slate-300 hover:border-slate-500">
+            <span id="voice-icon">🔇</span>
+            <span class="hidden sm:inline" id="voice-label">Alertas Voz: OFF</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- MULTI-PLATFORM LINK BAR -->
+      <div class="max-w-[1600px] mx-auto mt-3 pt-2.5 border-t border-studio-border/60 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5">
+        <!-- URL Input Form -->
+        <form onsubmit="handleConnectUrl(event)" class="flex-1 flex items-center gap-2">
+          <div class="relative flex-1">
+            <span class="absolute inset-y-0 left-3 flex items-center text-slate-400 text-sm">🔗</span>
+            <input
+              id="stream-url-input"
+              type="text"
+              placeholder="Pega enlace de Twitch, Kick o YouTube (ej. kick.com/tu_canal)..."
+              class="w-full bg-studio-card border border-studio-border focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder-slate-500 outline-none transition"
+            />
+          </div>
+          <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold text-xs sm:text-sm transition shadow-md shadow-emerald-600/20 whitespace-nowrap">
+            + Conectar
+          </button>
+        </form>
+
+        <!-- Active Platform Toggles -->
+        <div id="platform-badges" class="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
+          <!-- Rendered dynamically by JS -->
+        </div>
+      </div>
+    </header>
+
+    <!-- CRITICAL ALERT BANNER (Shows when audio/signal has an issue) -->
+    <div id="critical-banner" class="hidden bg-red-600/95 text-white px-4 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 border-b border-red-400/40">
+      <div class="flex items-center gap-2">
+        <span class="text-base animate-bounce">🚨</span>
+        <span id="critical-banner-text">Alerta detectada en la transmisión.</span>
+      </div>
+      <button onclick="resetDiagnostics()" class="px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-xs font-bold transition whitespace-nowrap">
+        Solucionar / Restablecer
+      </button>
+    </div>
+
+    <!-- MAIN WORKSPACE GRID -->
+    <main id="workspace-grid" class="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+
+      <!-- LEFT COLUMN: HEALTH, PREVIEW & AUDIO DIAGNOSTICS (7 cols on PC) -->
+      <section id="diagnostics-column" class="lg:col-span-7 flex flex-col gap-4">
+
+        <!-- 1. SEMÁFORO DE SEÑAL MULTIPLATAFORMA -->
+        <div class="bg-studio-card border border-studio-border rounded-2xl p-3.5 sm:p-4 shadow-lg">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <span class="text-base">📡</span>
+              <h2 class="font-bold text-sm sm:text-base text-white">Semáforo de Señal & Conexión</h2>
+            </div>
+            <span id="uptime-counter" class="font-mono text-xs text-slate-400 bg-studio-bg px-2.5 py-1 rounded-lg border border-studio-border">
+              Tiempo: 01:42:18
+            </span>
+          </div>
+
+          <!-- Platform Health Cards -->
+          <div id="platform-cards-grid" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <!-- Populated by JS -->
+          </div>
+        </div>
+
+        <!-- 2. MONITOR DE AUDIO INTELIGENTE -->
+        <div class="bg-studio-card border border-studio-border rounded-2xl p-3.5 sm:p-4 shadow-lg">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex items-center gap-2">
+              <span class="text-base">🎙️</span>
+              <h2 class="font-bold text-sm sm:text-base text-white">Monitor de Audio en Vivo</h2>
+            </div>
+            <span id="audio-db-readout" class="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              -14.2 dB • ÓPTIMO
+            </span>
+          </div>
+
+          <!-- Real-Time VU Meter -->
+          <div class="bg-studio-bg p-3 rounded-xl border border-studio-border mb-3">
+            <div class="flex justify-between text-[10px] font-mono text-slate-500 mb-1">
+              <span>-60dB (Silencio)</span>
+              <span>-20dB</span>
+              <span class="text-emerald-400 font-bold">-12dB (Voz)</span>
+              <span class="text-amber-400">-6dB</span>
+              <span class="text-red-400">0dB (Satura)</span>
+            </div>
+            <div class="w-full h-4 bg-slate-900 rounded-full overflow-hidden p-0.5 border border-slate-800 relative">
+              <!-- Target Safe Zone Marker -->
+              <div class="absolute top-0 bottom-0 left-[62%] right-[15%] bg-emerald-500/10 border-x border-emerald-500/30 pointer-events-none"></div>
+              <div id="vu-meter-fill" class="vu-bar h-full rounded-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-lime-400" style="width: 68%;"></div>
+            </div>
+          </div>
+
+          <!-- Audio Diagnostic Pills -->
+          <div class="grid grid-cols-3 gap-2 mb-3 text-center">
+            <div id="pill-voice" class="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+              <div class="text-xs font-bold text-emerald-400">✅ Voz Clara</div>
+              <div class="text-[10px] text-slate-400">Frecuencia vocal OK</div>
+            </div>
+            <div id="pill-noise" class="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+              <div class="text-xs font-bold text-emerald-400">✅ Sin Eco/Ruido</div>
+              <div class="text-[10px] text-slate-400">Piso -54 dB limpio</div>
+            </div>
+            <div id="pill-sync" class="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+              <div class="text-xs font-bold text-emerald-400">✅ Sincronizado</div>
+              <div class="text-[10px] text-slate-400">Desfase 0 ms</div>
+            </div>
+          </div>
+
+          <!-- Interactive Failure Simulation Buttons -->
+          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-studio-border/60">
+            <span class="text-[11px] text-slate-400 mr-1">Simular fallo:</span>
+            <button onclick="simulateIssue('mute')" class="px-2.5 py-1.5 rounded-lg bg-studio-elevated hover:bg-red-500/20 hover:text-red-300 border border-studio-border text-xs font-medium transition">
+              🔇 Probar Muteo
+            </button>
+            <button onclick="simulateIssue('clip')" class="px-2.5 py-1.5 rounded-lg bg-studio-elevated hover:bg-amber-500/20 hover:text-amber-300 border border-studio-border text-xs font-medium transition">
+              📢 Probar Saturación
+            </button>
+            <button onclick="simulateIssue('lag')" class="px-2.5 py-1.5 rounded-lg bg-studio-elevated hover:bg-amber-500/20 hover:text-amber-300 border border-studio-border text-xs font-medium transition">
+              📶 Probar Lag
+            </button>
+            <button onclick="resetDiagnostics()" class="ml-auto px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 text-xs font-semibold transition">
+              ✓ Todo OK
+            </button>
+          </div>
+        </div>
+
+        <!-- 3. PREVISUALIZACIÓN DE IMAGEN + MODO AHORRO IRL -->
+        <div class="bg-studio-card border border-studio-border rounded-2xl p-3.5 sm:p-4 shadow-lg">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex items-center gap-2">
+              <span class="text-base">🎥</span>
+              <h2 class="font-bold text-sm sm:text-base text-white">Previsualización de Señal</h2>
+            </div>
+
+            <!-- IRL Battery & Data Saver Toggle -->
+            <button id="btn-power-saver" onclick="toggleVideoPreview()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition bg-studio-elevated border-studio-border text-amber-300 hover:border-amber-400/50">
+              <span>🔋</span>
+              <span id="power-saver-text">Modo Ahorro IRL (Apagar Video)</span>
+            </button>
+          </div>
+
+          <!-- Video Preview Viewport -->
+          <div id="video-preview-box" class="relative w-full aspect-video rounded-xl overflow-hidden bg-[#060911] border border-studio-border flex flex-col justify-between p-3 select-none">
+            <!-- Canvas for dynamic simulated stream feed -->
+            <canvas id="stream-canvas" class="absolute inset-0 w-full h-full object-cover opacity-85"></canvas>
+            <div class="scanline absolute inset-0 pointer-events-none"></div>
+
+            <!-- Top Overlay Badges -->
+            <div class="relative z-10 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span id="video-status-badge" class="px-2.5 py-1 rounded-lg bg-emerald-500/90 text-slate-950 font-bold text-xs shadow">
+                  ✅ Imagen OK • Sin congelamiento
+                </span>
+                <span class="hidden sm:inline-block px-2 py-1 rounded-lg bg-black/65 backdrop-blur-sm text-white font-mono text-xs border border-white/10">
+                  1080p60 • H.264
+                </span>
+              </div>
+              <span class="px-2 py-1 rounded-lg bg-black/65 backdrop-blur-sm text-emerald-400 font-mono text-xs border border-white/10">
+                0% Frames Perdidos
+              </span>
+            </div>
+
+            <!-- Bottom Overlay Info -->
+            <div class="relative z-10 flex items-center justify-between text-xs text-white/90 bg-black/60 backdrop-blur-sm px-3 py-2 rounded-lg border border-white/10">
+              <span id="preview-source-label" class="font-medium truncate">Fuente: Multi-Stream Master Feed</span>
+              <span id="preview-bitrate-label" class="font-mono text-emerald-400 font-bold">6,000 kbps</span>
+            </div>
+          </div>
+
+          <!-- Collapsed State Banner when Power Saver is Active -->
+          <div id="video-collapsed-notice" class="hidden rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 text-center">
+            <div class="text-amber-300 font-bold text-sm mb-1">🔋 Modo Ahorro de Batería y Datos Activo</div>
+            <p class="text-xs text-slate-300">
+              Video pausado para evitar calentamiento del teléfono y ahorrar datos móviles. El análisis de audio, señal y el Radar de Chat siguen 100% activos.
+            </p>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- RIGHT COLUMN: RADAR DE TENDENCIAS + UNIFIED CHAT (5 cols on PC) -->
+      <section id="chat-column" class="lg:col-span-5 flex flex-col bg-studio-card border border-studio-border rounded-2xl shadow-lg overflow-hidden min-h-[540px] lg:max-h-[calc(100vh-145px)]">
+
+        <!-- Chat Header -->
+        <div class="px-4 py-3 border-b border-studio-border flex items-center justify-between bg-studio-elevated/50">
+          <div class="flex items-center gap-2">
+            <span class="text-base">💬</span>
+            <h2 class="font-bold text-sm sm:text-base text-white">Chat Unificado</h2>
+            <span id="chat-rate-badge" class="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+              42 msg/min
+            </span>
+          </div>
+
+          <button id="btn-chat-speed" onclick="toggleChatSpeed()" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-studio-bg border border-studio-border text-slate-300 hover:text-white transition">
+            ⚡ Velocidad: Normal
+          </button>
+        </div>
+
+        <!-- PINNED DYNAMIC HIGHLIGHT BAR: "RADAR DEL CHAT (EN VIVO)" -->
+        <div class="bg-gradient-to-b from-[#162036] to-[#111827] border-b border-cyan-500/30 p-3 shadow-md">
+          <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
+              <span class="text-[11px] font-extrabold uppercase tracking-wider text-cyan-300">
+                Radar del Chat • Lo que más se repite ahora
+              </span>
+            </div>
+            <span class="text-[10px] text-slate-400">Auto-actualizable</span>
+          </div>
+
+          <!-- Dynamic Trend Chips Container -->
+          <div id="radar-trends-container" class="flex flex-col gap-2">
+            <!-- Populated dynamically with live decaying highlights -->
+          </div>
+        </div>
+
+        <!-- LIVE SCROLLING CHAT FEED -->
+        <div id="chat-feed" class="flex-1 overflow-y-auto p-3 space-y-2 text-xs sm:text-sm scroll-smooth">
+          <!-- Messages injected by JS -->
+        </div>
+
+        <!-- CHAT SIMULATION & QUICK INPUT FOOTER -->
+        <div class="p-3 bg-studio-elevated/60 border-t border-studio-border space-y-2.5">
+          <!-- Interactive Trend Simulation Buttons -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[10px] uppercase font-bold text-slate-400 mr-1">Probar Radar:</span>
+            <button onclick="triggerChatWave('vote1')" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold transition active:scale-95">
+              🔥 Oleada de "1"
+            </button>
+            <button onclick="triggerChatWave('song')" class="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 text-[11px] font-semibold transition active:scale-95">
+              🎵 Pedir Canción
+            </button>
+            <button onclick="triggerChatWave('question')" class="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold transition active:scale-95">
+              ❓ Pregunta Repetida
+            </button>
+          </div>
+
+          <!-- Send Custom Message Input -->
+          <form onsubmit="handleSendCustomMessage(event)" class="flex items-center gap-2">
+            <input
+              id="custom-chat-input"
+              type="text"
+              placeholder="Escribe en el chat (ej. 1, !cancion, o una pregunta)..."
+              class="flex-1 bg-studio-bg border border-studio-border focus:border-cyan-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 outline-none"
+            />
+            <button type="submit" class="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition active:scale-95">
+              Enviar
+            </button>
+          </form>
+        </div>
+
+      </section>
+    </main>
+  </div>
+
+  <script>
+    // ==========================================
+    // 1. APPLICATION STATE
+    // ==========================================
+    const state = {
+      viewMode: window.innerWidth < 768 ? 'irl' : 'pc', // 'pc' or 'irl'
+      voiceAlerts: false,
+      videoSaverMode: false,
+      chatFastMode: false,
+      issueState: 'ok', // 'ok' | 'mute' | 'clip' | 'lag'
+      secondsLive: 6138, // 01:42:18
+      platforms: [
+        {
+          id: 'twitch',
+          name: 'Twitch',
+          handle: 'twitch.tv/streamer_pro',
+          connected: true,
+          color: '#9146FF',
+          badgeBg: 'bg-purple-500/15 text-purple-300 border-purple-500/40',
+          viewers: 840,
+          bitrate: 6000,
+          fps: 60,
+          latency: '2.1s',
+          status: 'Estable'
+        },
+        {
+          id: 'kick',
+          name: 'Kick',
+          handle: 'kick.com/streamer_pro',
+          connected: true,
+          color: '#53FC18',
+          badgeBg: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
+          viewers: 690,
+          bitrate: 6000,
+          fps: 60,
+          latency: '1.8s',
+          status: 'Estable'
+        },
+        {
+          id: 'youtube',
+          name: 'YouTube',
+          handle: 'youtube.com/@streamer_pro',
+          connected: true,
+          color: '#FF0000',
+          badgeBg: 'bg-red-500/15 text-red-300 border-red-500/40',
+          viewers: 312,
+          bitrate: 6000,
+          fps: 60,
+          latency: '3.4s',
+          status: 'Estable'
+        }
+      ],
+      // Active Radar Trends (Dynamic Highlight Bar items)
+      radarTrends: [
+        {
+          id: 'trend-vote',
+          type: 'vote',
+          icon: '🔥',
+          label: '34x pusieron: "1"',
+          subtext: 'Votación rápida del chat',
+          count: 34,
+          ttl: 100, // percentage remaining before auto-decay
+          accent: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
+          barColor: 'bg-amber-400'
+        },
+        {
+          id: 'trend-song',
+          type: 'song',
+          icon: '🎵',
+          label: 'Piden canción: DtMF - Bad Bunny (16x)',
+          subtext: 'Tendencia musical detectada',
+          count: 16,
+          ttl: 82,
+          accent: 'border-purple-500/40 bg-purple-500/10 text-purple-200',
+          barColor: 'bg-purple-400'
+        },
+        {
+          id: 'trend-question',
+          type: 'question',
+          icon: '❓',
+          label: 'Preguntan mucho: ¿Hasta qué hora el IRL?',
+          subtext: '11 usuarios hicieron esta pregunta',
+          count: 11,
+          ttl: 68,
+          accent: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200',
+          barColor: 'bg-cyan-400'
+        }
+      ]
+    };
+
+    // Sample Chat Users & Messages
+    const sampleUsers = [
+      { name: 'CarlosRD', platform: 'kick' },
+      { name: 'Valeria_GG', platform: 'twitch' },
+      { name: 'MateoLive', platform: 'youtube' },
+      { name: 'ElianTech', platform: 'kick' },
+      { name: 'SofiaStream', platform: 'twitch' },
+      { name: 'Kevin_09', platform: 'youtube' },
+      { name: 'NatiVibes', platform: 'kick' },
+      { name: 'JaviPlays', platform: 'twitch' }
+    ];
+
+    const normalMessages = [
+      'Se escucha súper nítido el micro hoy 🔥',
+      'Saludos desde Santo Domingo!!',
+      '¿Van a caminar hacia la zona colonial ahorita?',
+      'La calidad de imagen se ve 10/10',
+      'W stream como siempre',
+      'Pongan música de fondo un rato',
+      '1',
+      'Se ve fluido sin nada de lag en Kick',
+      '¿Qué micrófono estás usando para el IRL?'
+    ];
+
+    // ==========================================
+    // 2. TOAST & VOICE ALERTS (No alert() used)
+    // ==========================================
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      const colors = {
+        info: 'bg-slate-800 border-slate-600 text-white',
+        success: 'bg-emerald-950/95 border-emerald-500/50 text-emerald-200',
+        warning: 'bg-amber-950/95 border-amber-500/50 text-amber-200',
+        danger: 'bg-red-950/95 border-red-500/60 text-red-200'
+      };
+      toast.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-xl backdrop-blur-md text-xs font-semibold flex items-center justify-between gap-3 transition-all duration-300 ${colors[type] || colors.info}`;
+      toast.innerHTML = `<span>${message}</span>`;
+      container.appendChild(toast);
+
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(8px)';
+        setTimeout(() => toast.remove(), 300);
+      }, 3200);
+    }
+
+    function speakAlert(text) {
+      if (!state.voiceAlerts) return;
+      try {
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(text);
+          utterance.lang = 'es-ES';
+          utterance.rate = 1.08;
+          window.speechSynthesis.speak(utterance);
+        }
+      } catch (e) {
+        console.warn('SpeechSynthesis no disponible:', e);
+      }
+    }
+
+    function toggleVoiceAlerts() {
+      state.voiceAlerts = !state.voiceAlerts;
+      const btn = document.getElementById('btn-voice-alerts');
+      const icon = document.getElementById('voice-icon');
+      const label = document.getElementById('voice-label');
+
+      if (state.voiceAlerts) {
+        btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all bg-emerald-500/15 border-emerald-500/40 text-emerald-300';
+        icon.textContent = '🔊';
+        label.textContent = 'Alertas Voz: ON';
+        showToast('🔊 Alertas por voz activadas para audífonos.', 'success');
+        speakAlert('Alertas por voz activadas');
+      } else {
+        btn.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all bg-studio-card border-studio-border text-slate-300 hover:border-slate-500';
+        icon.textContent = '🔇';
+        label.textContent = 'Alertas Voz: OFF';
+        showToast('🔇 Alertas por voz silenciadas.', 'info');
+      }
+    }
+
+    // ==========================================
+    // 3. VIEW MODE SWITCHER (PC STUDIO vs IRL MOBILE)
+    // ==========================================
+    function setViewMode(mode) {
+      state.viewMode = mode;
+      const shell = document.getElementById('app-shell');
+      const grid = document.getElementById('workspace-grid');
+      const diagCol = document.getElementById('diagnostics-column');
+      const chatCol = document.getElementById('chat-column');
+      const cardsGrid = document.getElementById('platform-cards-grid');
+      const btnPc = document.getElementById('btn-mode-pc');
+      const btnIrl = document.getElementById('btn-mode-irl');
+
+      if (mode === 'irl') {
+        // Active button styling
+        btnIrl.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-600 text-white shadow';
+        btnPc.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
+
+        // Force single-column mobile ergonomic layout even on desktop screens
+        if (window.innerWidth >= 768) {
+          shell.classList.add('irl-frame-desktop');
+        }
+        grid.className = 'flex-1 w-full mx-auto p-3 flex flex-col gap-3.5';
+        diagCol.className = 'w-full flex flex-col gap-3.5';
+        chatCol.className = 'w-full flex flex-col bg-studio-card border border-studio-border rounded-2xl shadow-lg overflow-hidden min-h-[460px]';
+        cardsGrid.className = 'grid grid-cols-1 gap-2';
+
+        showToast('📱 Modo IRL activado: Interfaz compacta a una mano.', 'info');
+      } else {
+        // Active button styling
+        btnPc.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-emerald-600 text-white shadow';
+        btnIrl.className = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-400 hover:text-white';
+
+        shell.classList.remove('irl-frame-desktop');
+        grid.className = 'flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5';
+        diagCol.className = 'lg:col-span-7 flex flex-col gap-4';
+        chatCol.className = 'lg:col-span-5 flex flex-col bg-studio-card border border-studio-border rounded-2xl shadow-lg overflow-hidden min-h-[540px] lg:max-h-[calc(100vh-145px)]';
+        cardsGrid.className = 'grid grid-cols-1 sm:grid-cols-3 gap-2.5';
+
+        showToast('🖥️ Modo Estudio (PC) activado: Vista panorámica.', 'info');
+      }
+    }
+
+    // ==========================================
+    // 4. PLATFORM CONNECTIONS & HEALTH CARDS
+    // ==========================================
+    function renderPlatforms() {
+      const badgesContainer = document.getElementById('platform-badges');
+      const cardsContainer = document.getElementById('platform-cards-grid');
+
+      badgesContainer.innerHTML = '';
+      cardsContainer.innerHTML = '';
+
+      let totalViewers = 0;
+
+      state.platforms.forEach((plat) => {
+        if (plat.connected) totalViewers += plat.viewers;
+
+        // Top Toggle Badge
+        const badge = document.createElement('button');
+        badge.onclick = () => togglePlatform(plat.id);
+        badge.className = `flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition whitespace-nowrap ${
+          plat.connected
+            ? plat.badgeBg
+            : 'bg-studio-bg border-studio-border text-slate-500 opacity-60 hover:opacity-100'
+        }`;
+        badge.innerHTML = `
+          <span class="w-2 h-2 rounded-full" style="background-color: ${plat.connected ? plat.color : '#64748b'}"></span>
+          <span>${plat.name}</span>
+          <span class="text-[10px] opacity-80">${plat.connected ? 'ON' : 'OFF'}</span>
+        `;
+        badgesContainer.appendChild(badge);
+
+        // Health Card in Semáforo de Señal
+        const isLagging = state.issueState === 'lag' && plat.id === 'kick';
+        const statusColor = !plat.connected
+          ? 'text-slate-500 border-studio-border bg-studio-bg/50'
+          : isLagging
+          ? 'text-amber-300 border-amber-500/40 bg-amber-500/10'
+          : 'text-emerald-400 border-studio-border bg-studio-bg';
+
+        const dotColor = !plat.connected
+          ? 'bg-slate-600'
+          : isLagging
+          ? 'bg-amber-400 animate-ping'
+          : 'bg-emerald-400';
+
+        const card = document.createElement('div');
+        card.className = `p-3 rounded-xl border transition-all ${statusColor}`;
+        card.innerHTML = `
+          <div class="flex items-center justify-between mb-1.5">
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full ${dotColor}"></span>
+              <span class="font-bold text-xs sm:text-sm text-white">${plat.name}</span>
+            </div>
+            <span class="text-[11px] font-bold px-2 py-0.5 rounded-md ${
+              !plat.connected
+                ? 'bg-slate-800 text-slate-400'
+                : isLagging
+                ? 'bg-amber-500/20 text-amber-300'
+                : 'bg-emerald-500/15 text-emerald-400'
+            }">
+              ${!plat.connected ? 'Desconectado' : isLagging ? '⚠️ Lag / Bitrate bajo' : '● Estable'}
+            </span>
+          </div>
+          <div class="text-[11px] text-slate-400 truncate mb-2">${plat.handle}</div>
+          <div class="grid grid-cols-3 gap-1 pt-2 border-t border-slate-800/80 font-mono text-[11px]">
+            <div>
+              <span class="text-slate-500 block text-[9px]">BITRATE</span>
+              <span class="text-slate-200 font-bold">${!plat.connected ? '--' : isLagging ? '1,450k' : plat.bitrate + 'k'}</span>
+            </div>
+            <div>
+              <span class="text-slate-500 block text-[9px]">FPS</span>
+              <span class="text-slate-200 font-bold">${!plat.connected ? '--' : isLagging ? '28 fps' : plat.fps + ' fps'}</span>
+            </div>
+            <div>
+              <span class="text-slate-500 block text-[9px]">VIEWS</span>
+              <span class="text-slate-200 font-bold">${!plat.connected ? '0' : plat.viewers}</span>
+            </div>
+          </div>
+        `;
+        cardsContainer.appendChild(card);
+      });
+
+      document.getElementById('total-viewers').textContent = totalViewers.toLocaleString('es-ES');
+    }
+
+    function togglePlatform(id) {
+      const plat = state.platforms.find((p) => p.id === id);
+      if (!plat) return;
+      plat.connected = !plat.connected;
+      renderPlatforms();
+      showToast(
+        plat.connected ? `✅ ${plat.name} conectado al monitor.` : `⏸️ ${plat.name} pausado.`,
+        plat.connected ? 'success' : 'info'
+      );
+    }
+
+    function handleConnectUrl(e) {
+      e.preventDefault();
+      const input = document.getElementById('stream-url-input');
+      const raw = input.value.trim();
+      if (!raw) return;
+
+      const lower = raw.toLowerCase();
+      let targetId = 'twitch';
+      if (lower.includes('kick')) targetId = 'kick';
+      else if (lower.includes('youtu')) targetId = 'youtube';
+
+      const plat = state.platforms.find((p) => p.id === targetId);
+      if (plat) {
+        plat.connected = true;
+        plat.handle = raw.replace(/^https?:\/\//, '');
+        renderPlatforms();
+        showToast(`🔗 Enlace vinculado a ${plat.name}: ${plat.handle}`, 'success');
+      }
+      input.value = '';
+    }
+
+    // ==========================================
+    // 5. DIAGNOSTICS & SIMULATIONS (AUDIO / VIDEO)
+    // ==========================================
+    function simulateIssue(type) {
+      state.issueState = type;
+      const banner = document.getElementById('critical-banner');
+      const bannerText = document.getElementById('critical-banner-text');
+      const pillVoice = document.getElementById('pill-voice');
+      const pillNoise = document.getElementById('pill-noise');
+      const videoBadge = document.getElementById('video-status-badge');
+
+      banner.classList.remove('hidden');
+
+      if (type === 'mute') {
+        bannerText.textContent = '🚨 MICRÓFONO MUTEADO: No se detecta señal de voz desde hace 12 segundos.';
+        pillVoice.className = 'p-2 rounded-xl bg-red-500/20 border border-red-500/50';
+        pillVoice.innerHTML = `<div class="text-xs font-bold text-red-400">🔇 Muteado</div><div class="text-[10px] text-red-200">Sin señal (-60 dB)</div>`;
+        speakAlert('Atención, micrófono muteado. No te escuchan.');
+        showToast('🚨 Alerta: Micrófono muteado detectado', 'danger');
+      } else if (type === 'clip') {
+        bannerText.textContent = '⚠️ AUDIO SATURANDO (CLIPPING): El volumen del micrófono supera 0 dB y distorsiona.';
+        pillNoise.className = 'p-2 rounded-xl bg-amber-500/20 border border-amber-500/50';
+        pillNoise.innerHTML = `<div class="text-xs font-bold text-amber-300">📢 Saturando</div><div class="text-[10px] text-amber-200">Picos sobre 0 dB</div>`;
+        speakAlert('Cuidado, el audio está saturando.');
+        showToast('⚠️ Alerta: Audio saturando', 'warning');
+      } else if (type === 'lag') {
+        bannerText.textContent = '📶 INESTABILIDAD DE RED EN KICK: Caída de bitrate a 1,450 kbps (28 FPS).';
+        videoBadge.className = 'px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs shadow';
+        videoBadge.textContent = '⚠️ Lag detectado • Bajada de FPS';
+        speakAlert('Atención, conexión inestable en Kick.');
+        showToast('📶 Alerta: Lag detectado en Kick', 'warning');
+      }
+
+      renderPlatforms();
+    }
+
+    function resetDiagnostics() {
+      state.issueState = 'ok';
+      document.getElementById('critical-banner').classList.add('hidden');
+
+      const pillVoice = document.getElementById('pill-voice');
+      pillVoice.className = 'p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25';
+      pillVoice.innerHTML = `<div class="text-xs font-bold text-emerald-400">✅ Voz Clara</div><div class="text-[10px] text-slate-400">Frecuencia vocal OK</div>`;
+
+      const pillNoise = document.getElementById('pill-noise');
+      pillNoise.className = 'p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25';
+      pillNoise.innerHTML = `<div class="text-xs font-bold text-emerald-400">✅ Sin Eco/Ruido</div><div class="text-[10px] text-slate-400">Piso -54 dB limpio</div>`;
+
+      const videoBadge = document.getElementById('video-status-badge');
+      videoBadge.className = 'px-2.5 py-1 rounded-lg bg-emerald-500/90 text-slate-950 font-bold text-xs shadow';
+      videoBadge.textContent = '✅ Imagen OK • Sin congelamiento';
+
+      renderPlatforms();
+      showToast('✅ Todos los sistemas de audio y video están estables.', 'success');
+    }
+
+    function toggleVideoPreview() {
+      state.videoSaverMode = !state.videoSaverMode;
+      const box = document.getElementById('video-preview-box');
+      const notice = document.getElementById('video-collapsed-notice');
+      const btnText = document.getElementById('power-saver-text');
+
+      if (state.videoSaverMode) {
+        box.classList.add('hidden');
+        notice.classList.remove('hidden');
+        btnText.textContent = '🎥 Reactivar Video';
+        showToast('🔋 Video apagado: Ahorrando batería y datos móviles.', 'warning');
+      } else {
+        box.classList.remove('hidden');
+        notice.classList.add('hidden');
+        btnText.textContent = '🔋 Modo Ahorro IRL (Apagar Video)';
+        showToast('🎥 Previsualización de video reactivada.', 'success');
+      }
+    }
+
+    // Real-time VU Meter Animation Loop
+    setInterval(() => {
+      const fill = document.getElementById('vu-meter-fill');
+      const readout = document.getElementById('audio-db-readout');
+
+      if (state.issueState === 'mute') {
+        fill.style.width = '3%';
+        fill.className = 'vu-bar h-full rounded-full bg-red-500';
+        readout.className = 'font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-red-500/20 text-red-400 border border-red-500/40';
+        readout.textContent = '-60.0 dB • MUTEADO';
+      } else if (state.issueState === 'clip') {
+        const level = 94 + Math.random() * 6;
+        fill.style.width = `${level}%`;
+        fill.className = 'vu-bar h-full rounded-full bg-red-500';
+        readout.className = 'font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-red-500/20 text-red-300 border border-red-500/40';
+        readout.textContent = '+1.4 dB • SATURANDO';
+      } else {
+        const level = 55 + Math.random() * 24;
+        const db = (-22 + (level / 100) * 14).toFixed(1);
+        fill.style.width = `${level}%`;
+        fill.className = 'vu-bar h-full rounded-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-lime-400';
+        readout.className = 'font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+        readout.textContent = `${db} dB • ÓPTIMO`;
+      }
+    }, 180);
+
+    // ==========================================
+    // 6. SIMULATED LIVE VIDEO PREVIEW CANVAS
+    // ==========================================
+    function initStreamCanvas() {
+      const canvas = document.getElementById('stream-canvas');
+      const ctx = canvas.getContext('2d');
+      let t = 0;
+
+      function draw() {
+        if (!state.videoSaverMode) {
+          const w = (canvas.width = canvas.offsetWidth || 640);
+          const h = (canvas.height = canvas.offsetHeight || 360);
+
+          // Rich broadcast gradient backdrop
+          const grad = ctx.createLinearGradient(0, 0, w, h);
+          grad.addColorStop(0, '#0f172a');
+          grad.addColorStop(0.5, '#1e293b');
+          grad.addColorStop(1, '#090d16');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, w, h);
+
+          // Subtle animated waveform & signal grid
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.14)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          for (let x = 0; x < w; x += 8) {
+            const amp = state.issueState === 'mute' ? 2 : 24;
+            const y = h / 2 + Math.sin(x * 0.02 + t) * amp * Math.cos(x * 0.005 - t * 0.5);
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+
+          // Center live pulse indicator
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+          ctx.beginPath();
+          ctx.arc(w / 2, h / 2, 42 + Math.sin(t * 2) * 4, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = 'rgba(248, 250, 252, 0.75)';
+          ctx.font = '600 12px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            state.issueState === 'lag' ? 'RECONECTANDO PAQUETES DE VIDEO...' : 'SEÑAL DE VIDEO EN DIRECTO ACTIVA',
+            w / 2,
+            h / 2 + 4
+          );
+
+          t += state.issueState === 'lag' ? 0.01 : 0.06;
+        }
+        requestAnimationFrame(draw);
+      }
+      draw();
+    }
+
+    // ==========================================
+    // 7. RADAR DEL CHAT (DYNAMIC HIGHLIGHT BAR) & UNIFIED FEED
+    // ==========================================
+    function renderRadarTrends() {
+      const container = document.getElementById('radar-trends-container');
+      container.innerHTML = '';
+
+      if (state.radarTrends.length === 0) {
+        container.innerHTML = `
+          <div class="text-xs text-slate-400 py-2 text-center bg-studio-bg/50 rounded-xl border border-studio-border">
+            Analizando mensajes del chat en busca de repeticiones...
+          </div>
+        `;
+        return;
+      }
+
+      state.radarTrends.slice(0, 3).forEach((trend) => {
+        const item = document.createElement('div');
+        item.className = `radar-pop relative overflow-hidden rounded-xl border px-3 py-2 flex items-center justify-between gap-2 ${trend.accent}`;
+        item.innerHTML = `
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-base shrink-0">${trend.icon}</span>
+            <div class="min-w-0">
+              <div class="font-bold text-xs sm:text-[13px] truncate">${trend.label}</div>
+              <div class="text-[10px] opacity-75 truncate">${trend.subtext}</div>
+            </div>
+          </div>
+          <span class="shrink-0 font-mono text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-black/30">
+            ${trend.count}x
+          </span>
+          <!-- Auto-decay bottom progress line -->
+          <div class="absolute bottom-0 left-0 h-[2.5px] ${trend.barColor} transition-all duration-500" style="width: ${trend.ttl}%"></div>
+        `;
+        container.appendChild(item);
+      });
+    }
+
+    // Decay timer so trends rotate naturally over time
+    setInterval(() => {
+      state.radarTrends.forEach((t) => {
+        t.ttl = Math.max(0, t.ttl - 3.5);
+      });
+      state.radarTrends = state.radarTrends.filter((t) => t.ttl > 0);
+      renderRadarTrends();
+    }, 1000);
+
+    function upsertRadarTrend(type, icon, label, subtext, accent, barColor, increment = 1) {
+      const existing = state.radarTrends.find((t) => t.type === type && t.label.includes(label.split(':')[0]));
+      if (existing) {
+        existing.count += increment;
+        existing.ttl = 100;
+        if (type === 'vote') {
+          existing.label = `${existing.count}x pusieron: "1"`;
+        } else if (type === 'song') {
+          existing.label = `Piden canción: La Plena - W Sound (${existing.count}x)`;
+        } else if (type === 'question') {
+          existing.label = `Preguntan mucho: ¿A qué hora llegan al evento?`;
+          existing.subtext = `${existing.count} usuarios hicieron esta pregunta`;
+        }
+        // Move updated trend to top
+        state.radarTrends = [existing, ...state.radarTrends.filter((t) => t !== existing)];
+      } else {
+        state.radarTrends.unshift({
+          id: 'trend-' + Date.now(),
+          type,
+          icon,
+          label,
+          subtext,
+          count: increment,
+          ttl: 100,
+          accent,
+          barColor
+        });
+      }
+      renderRadarTrends();
+    }
+
+    function appendChatMessage(user, platform, text, highlight = false) {
+      const feed = document.getElementById('chat-feed');
+      const platBadges = {
+        twitch: { label: 'TW', color: 'bg-purple-600 text-white' },
+        kick: { label: 'K', color: 'bg-emerald-500 text-slate-950' },
+        youtube: { label: 'YT', color: 'bg-red-600 text-white' }
+      };
+      const badge = platBadges[platform] || platBadges.twitch;
+
+      const row = document.createElement('div');
+      row.className = `flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition ${
+        highlight ? 'bg-cyan-500/10 border border-cyan-500/25' : 'hover:bg-white/[0.03]'
+      }`;
+      row.innerHTML = `
+        <span class="mt-0.5 shrink-0 px-1.5 py-0.2 rounded text-[9px] font-extrabold ${badge.color}">
+          ${badge.label}
+        </span>
+        <div class="leading-snug break-words">
+          <span class="font-bold text-slate-200 mr-1.5">${user}:</span>
+          <span class="text-slate-300">${text}</span>
+        </div>
+      `;
+
+      feed.appendChild(row);
+      // Keep max 75 messages for ultra-light memory usage
+      while (feed.children.length > 75) {
+        feed.removeChild(feed.firstChild);
+      }
+      feed.scrollTop = feed.scrollHeight;
+
+      // Detect repetition keywords automatically
+      const clean = text.trim().toLowerCase();
+      if (clean === '1' || clean === '111') {
+        upsertRadarTrend(
+          'vote',
+          '🔥',
+          '15x pusieron: "1"',
+          'Votación rápida del chat',
+          'border-amber-500/40 bg-amber-500/10 text-amber-200',
+          'bg-amber-400',
+          1
+        );
+      } else if (clean.includes('cancion') || clean.includes('canción') || clean.includes('pon ')) {
+        upsertRadarTrend(
+          'song',
+          '🎵',
+          'Piden canción: La Plena - W Sound (8x)',
+          'Tendencia musical detectada',
+          'border-purple-500/40 bg-purple-500/10 text-purple-200',
+          'bg-purple-400',
+          1
+        );
+      } else if (clean.includes('?')) {
+        upsertRadarTrend(
+          'question',
+          '❓',
+          'Preguntan mucho: ¿A qué hora llegan al evento?',
+          '6 usuarios hicieron esta pregunta',
+          'border-cyan-500/40 bg-cyan-500/10 text-cyan-200',
+          'bg-cyan-400',
+          1
+        );
+      }
+    }
+
+    // Simulate burst waves when user clicks Radar test buttons
+    function triggerChatWave(waveType) {
+      const waveConfigs = {
+        vote1: {
+          msgs: ['1', '1', '111', '1', '1'],
+          fn: () =>
+            upsertRadarTrend(
+              'vote',
+              '🔥',
+              '48x pusieron: "1"',
+              'Oleada masiva detectada en tiempo real',
+              'border-amber-500/50 bg-amber-500/15 text-amber-200',
+              'bg-amber-400',
+              12
+            )
+        },
+        song: {
+          msgs: ['Pon La Plena - W Sound 🎵', '!cancion La Plena', 'Pon esa canción bro 🔥', 'La Plena - W Sound'],
+          fn: () =>
+            upsertRadarTrend(
+              'song',
+              '🎵',
+              'Piden canción: La Plena - W Sound (19x)',
+              'Petición musical repetida en el chat',
+              'border-purple-500/50 bg-purple-500/15 text-purple-200',
+              'bg-purple-400',
+              9
+            )
+        },
+        question: {
+          msgs: [
+            '¿A qué hora llegan al evento?',
+            'Bro ¿a qué hora llegan al evento?',
+            '¿A qué hora llegan al evento hoy?'
+          ],
+          fn: () =>
+            upsertRadarTrend(
+              'question',
+              '❓',
+              'Preguntan mucho: ¿A qué hora llegan al evento?',
+              '14 espectadores preguntan lo mismo',
+              'border-cyan-500/50 bg-cyan-500/15 text-cyan-200',
+              'bg-cyan-400',
+              8
+            )
+        }
+      };
+
+      const cfg = waveConfigs[waveType];
+      if (!cfg) return;
+      cfg.fn();
+
+      cfg.msgs.forEach((m, idx) => {
+        setTimeout(() => {
+          const u = sampleUsers[Math.floor(Math.random() * sampleUsers.length)];
+          appendChatMessage(u.name, u.platform, m, true);
+        }, idx * 140);
+      });
+    }
+
+    function handleSendCustomMessage(e) {
+      e.preventDefault();
+      const input = document.getElementById('custom-chat-input');
+      const val = input.value.trim();
+      if (!val) return;
+      appendChatMessage('Streamer (Tú)', 'kick', val, true);
+      input.value = '';
+    }
+
+    function toggleChatSpeed() {
+      state.chatFastMode = !state.chatFastMode;
+      const btn = document.getElementById('btn-chat-speed');
+      const rateBadge = document.getElementById('chat-rate-badge');
+      if (state.chatFastMode) {
+        btn.textContent = '🚀 Velocidad: Hype Rápido';
+        btn.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-300 transition';
+        rateBadge.textContent = '195 msg/min';
+      } else {
+        btn.textContent = '⚡ Velocidad: Normal';
+        btn.className = 'px-2.5 py-1 rounded-lg text-xs font-semibold bg-studio-bg border border-studio-border text-slate-300 hover:text-white transition';
+        rateBadge.textContent = '42 msg/min';
+      }
+    }
+
+    // Live Chat Generator Loop
+    setInterval(() => {
+      const burst = state.chatFastMode ? 2 : 1;
+      for (let i = 0; i < burst; i++) {
+        const u = sampleUsers[Math.floor(Math.random() * sampleUsers.length)];
+        const msg = normalMessages[Math.floor(Math.random() * normalMessages.length)];
+        appendChatMessage(u.name, u.platform, msg, false);
+      }
+    }, 1500);
+
+    // Uptime Clock
+    setInterval(() => {
+      state.secondsLive++;
+      const hrs = String(Math.floor(state.secondsLive / 3600)).padStart(2, '0');
+      const mins = String(Math.floor((state.secondsLive % 3600) / 60)).padStart(2, '0');
+      const secs = String(state.secondsLive % 60).padStart(2, '0');
+      document.getElementById('uptime-counter').textContent = `Tiempo: ${hrs}:${mins}:${secs}`;
+    }, 1000);
+
+    // ==========================================
+    // 8. INITIALIZATION
+    // ==========================================
+    window.addEventListener('DOMContentLoaded', () => {
+      renderPlatforms();
+      renderRadarTrends();
+      initStreamCanvas();
+
+      // Seed initial chat history
+      appendChatMessage('CarlosRD', 'kick', '1', false);
+      appendChatMessage('Valeria_GG', 'twitch', 'Pongan DtMF de Bad Bunny 🔥', false);
+      appendChatMessage('MateoLive', 'youtube', '¿Hasta qué hora el IRL hoy?', false);
+      appendChatMessage('ElianTech', 'kick', 'Audio y video 10/10 en Kick', false);
+
+      if (window.innerWidth < 768) {
+        setViewMode('irl');
+      }
+    });
+  </script>
+</body>
+</html>
+```
