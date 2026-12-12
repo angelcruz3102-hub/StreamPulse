@@ -70,6 +70,7 @@ export class KickConnector {
       }
     }
 
+    // Consulta directa desde el navegador para obtener chatroomId real y playbackUrl (.m3u8)
     if (!resolved || !resolved.playbackUrl || !resolved.chatroomId) {
       try {
         const res = await fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(slug)}`, {
@@ -195,7 +196,7 @@ export class KickConnector {
       if (frame.event === 'pusher:connection_established') {
         this.ws.send(JSON.stringify({
           event: 'pusher:subscribe',
-          data: { auth: '', channel: `chatrooms.${chatroomId}.v2` }
+          data: { channel: `chatrooms.${chatroomId}.v2` }
         }));
       } else if (frame.event === 'pusher_internal:subscription_succeeded') {
         clearTimeout(this.connectTimeout);
