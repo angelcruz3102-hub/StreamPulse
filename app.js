@@ -174,20 +174,39 @@ function mountPlayerForSource(src) {
       box.classList.remove('hidden');
       box.innerHTML = `<iframe src="https://www.youtube.com/live_chat?v=${encodeURIComponent(src.videoId)}&embed_domain=${encodeURIComponent(location.hostname || 'localhost')}" title="Chat YouTube"></iframe>`;
     }
+  } else if (src.platform === 'kick') {
+    // Chat oficial de Kick como fallback cuando Pusher está caído
+    if (src.kickChatEmbed) {
+      const box = document.getElementById('ytEmbedChatBox');
+      if (box && !box.querySelector(`[data-kick-chat="${src.slug}"]`)) {
+        box.classList.remove('hidden');
+        box.innerHTML = `<iframe data-kick-chat="${src.slug}" src="https://kick.com/popout/${encodeURIComponent(src.slug)}/chat" title="Chat Kick"></iframe>`;
+      }
+    }
+    // Evita re-montar si el player ya existe (por ejemplo al venir de activateChatEmbedFallback)
+    if (!videoEngine.players.has(src.id)) {
+      if (src.playbackUrl) {
+        videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
+          if (store.audioMasterId === 'auto' || store.audioMasterId === sourceId) {
+            audioEngine.attachVideoElement(sourceId, videoEl);
+          }
+        });
+      } else {
+        videoEngine.mountKickIframe(src, stage);
+      }
+    }
+    if (!audioEngine.activeSourceId) {
+      ui.renderAudioMetrics({
+        status: STATUS.SIN_DATOS,
+        note: 'SOLO VIDEO EMBED'
+      });
+    }
   } else if (src.playbackUrl) {
     videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
       if (store.audioMasterId === 'auto' || store.audioMasterId === sourceId) {
         audioEngine.attachVideoElement(sourceId, videoEl);
       }
     });
-  } else if (src.platform === 'kick') {
-    videoEngine.mountKickIframe(src, stage);
-    if (!audioEngine.activeSourceId) {
-      ui.renderAudioMetrics({
-        status: STATUS.SIN_DATOS,
-        note: 'EMBED KICK · AUDIO NO ANALIZABLE (CORS)'
-      });
-    }
   }
 }
 
