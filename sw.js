@@ -1,4 +1,4 @@
-const CACHE_NAME = 'streampulse-shell-v2.0.2';
+const CACHE_NAME = 'streampulse-shell-v2.0.3';
 const SHELL_ASSETS = [
   './',
   './index.html',
