@@ -181,6 +181,14 @@ function mountPlayerForSource(src) {
         audioEngine.attachVideoElement(sourceId, videoEl);
       }
     });
+  } else if (src.platform === 'kick') {
+    videoEngine.mountKickIframe(src, stage);
+    if (!audioEngine.activeSourceId) {
+      ui.renderAudioMetrics({
+        status: STATUS.SIN_DATOS,
+        note: 'EMBED KICK · USA CAPTURA MANUAL'
+      });
+    }
   }
 }
 
