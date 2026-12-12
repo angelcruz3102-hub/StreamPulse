@@ -16,7 +16,7 @@ export class VideoEngine {
     const video = document.createElement('video');
     video.playsInline = true;
     video.autoplay = true;
-    video.muted = true; // Inicia silenciado para evitar bloqueo de autoplay del navegador
+    video.muted = true;
     video.volume = 0.05;
     if (useCors) video.crossOrigin = 'anonymous';
     video.dataset.sourceId = source.id;
@@ -73,7 +73,6 @@ export class VideoEngine {
 
       hls.on(window.Hls.Events.ERROR, (_evt, errData) => {
         if (errData.fatal && useCors) {
-          // Si el CDN bloquea crossOrigin, reintenta sin CORS para no perder la vista previa ni FPS
           this.mountHlsSource(source, containerEl, ecoMode, null, false);
         }
       });
