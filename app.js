@@ -83,7 +83,6 @@ const ui = new UIController({
       audioEngine.selectSource(val);
     }
   },
-  onManualAudioCapture: () => audioEngine.attachManualCapture().catch((e) => alert(e.message)),
   onToggleEco: () => {
     store.ecoMode = !store.ecoMode;
     document.body.classList.toggle('eco-active', store.ecoMode);
@@ -186,7 +185,7 @@ function mountPlayerForSource(src) {
     if (!audioEngine.activeSourceId) {
       ui.renderAudioMetrics({
         status: STATUS.SIN_DATOS,
-        note: 'EMBED KICK · USA CAPTURA MANUAL'
+        note: 'EMBED KICK · AUDIO NO ANALIZABLE (CORS)'
       });
     }
   }
