@@ -39,7 +39,6 @@ export class UIController {
     document.getElementById('btnExportJson').onclick = () => this.h.onExport('json');
     document.getElementById('btnTwitchClip').onclick = () => this.h.onCreateTwitchClip();
     document.getElementById('btnCreateRoom').onclick = () => this.h.onCreateRoom();
-    document.getElementById('btnManualCapture').onclick = () => this.h.onManualAudioCapture();
 
     document.getElementById('audioMasterSelect').onchange = (e) => {
       this.h.onSelectAudioMaster(e.target.value);
