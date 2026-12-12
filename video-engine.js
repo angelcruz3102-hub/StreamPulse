@@ -121,6 +121,29 @@ export class VideoEngine {
     });
   }
 
+  mountKickIframe(source, containerEl) {
+    this.unmountSource(source.id);
+
+    const iframe = document.createElement('iframe');
+    iframe.src = `https://player.kick.com/${encodeURIComponent(source.slug)}?autoplay=true&muted=true`;
+    iframe.allow = 'autoplay; fullscreen';
+    iframe.dataset.kickEmbed = source.slug;
+    iframe.title = `Kick ${source.displayName || source.slug}`;
+    containerEl.appendChild(iframe);
+
+    this.players.set(source.id, {
+      source,
+      iframe,
+      isIframeOnly: true,
+      light: 'green',
+      fps: null,
+      droppedFrames: 0,
+      bitrateKbps: null,
+      latencySec: null,
+      adBreak: false
+    });
+  }
+
   unmountSource(sourceId) {
     const entry = this.players.get(sourceId);
     if (!entry) return;
