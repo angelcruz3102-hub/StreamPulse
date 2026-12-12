@@ -1,0 +1,238 @@
+export class VideoEngine {
+  constructor(onMetricsUpdate, onFault) {
+    this.onMetricsUpdate = onMetricsUpdate;
+    this.onFault = onFault;
+    this.players = new Map(); // sourceId -> player context
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = 32;
+    this.canvas.height = 18;
+    this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
+    this.timer = setInterval(() => this.inspectAll(), 1000);
+  }
+
+  mountHlsSource(source, containerEl, ecoMode, onAudioReady) {
+    this.unmountSource(source.id);
+
+    const video = document.createElement('video');
+    video.playsInline = true;
+    video.muted = false;
+    video.volume = 0.05; // volumen mínimo audible interno para AnalyserNode
+    video.crossOrigin = 'anonymous';
+    video.dataset.sourceId = source.id;
+    containerEl.appendChild(video);
+
+    const entry = {
+      source,
+      video,
+      hls: null,
+      prevFrame: null,
+      freezeSeconds: 0,
+      blackSeconds: 0,
+      waitingCount: 0,
+      lastDecodedFrames: 0,
+      lastCheckTs: performance.now(),
+      fps: null,
+      droppedFrames: 0,
+      bitrateKbps: null,
+      latencySec: null,
+      light: 'gray',
+      badStreakSec: 0,
+      goodStreakSec: 0,
+      adBreak: false
+    };
+
+    video.addEventListener('waiting', () => { entry.waitingCount++; });
+    video.addEventListener('stalled', () => { entry.waitingCount++; });
+
+    if (window.Hls && window.Hls.isSupported() && source.playbackUrl) {
+      const hls = new window.Hls({
+        lowLatencyMode: true,
+        maxBufferLength: 12,
+        enableWorker: true
+      });
+      entry.hls = hls;
+      hls.loadSource(source.playbackUrl);
+      hls.attachMedia(video);
+
+      hls.on(window.Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+        const levels = data.levels || [];
+        if (levels.length > 0) {
+          // Elegir siempre la calidad más baja (160p/360p) o audio_only en modo ahorro IRL
+          let chosen = 0;
+          if (ecoMode) {
+            const audioIdx = levels.findIndex((l) => l.height === 0 || /audio/i.test(l.name || ''));
+            chosen = audioIdx > -1 ? audioIdx : 0;
+          }
+          hls.currentLevel = chosen;
+          entry.bitrateKbps = Math.round((levels[chosen]?.bitrate || 0) / 1000);
+        }
+        video.play().catch(() => {});
+        if (onAudioReady) onAudioReady(source.id, video);
+      });
+
+      hls.on(window.Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
+        const lvl = hls.levels?.[data.level];
+        if (lvl?.bitrate) entry.bitrateKbps = Math.round(lvl.bitrate / 1000);
+      });
+
+      // Detección de marcadores de anuncio (#EXT-X-DATERANGE / stitched-ad)
+      hls.on(window.Hls.Events.LEVEL_UPDATED, (_evt, data) => {
+        const details = data.details;
+        const rawTags = details?.dateRanges || {};
+        const hasAd = Object.values(rawTags).some((dr) =>
+          /ad|stitched|amazon/i.test(String(dr.id || '') + String(dr.class || ''))
+        );
+        entry.adBreak = hasAd;
+      });
+    } else if (source.playbackUrl) {
+      // Fallback nativo Safari iOS < 17.1
+      video.src = source.playbackUrl;
+      video.play().catch(() => {});
+    }
+
+    this.players.set(source.id, entry);
+  }
+
+  mountYouTubeIframe(source, containerEl) {
+    this.unmountSource(source.id);
+    if (!source.videoId) return;
+
+    const iframe = document.createElement('iframe');
+    iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(source.videoId)}?autoplay=1&mute=1&playsinline=1&enablejsapi=1`;
+    iframe.allow = 'autoplay; encrypted-media';
+    iframe.title = source.title || 'YouTube Live';
+    containerEl.appendChild(iframe);
+
+    this.players.set(source.id, {
+      source,
+      iframe,
+      isIframeOnly: true,
+      light: 'green',
+      fps: null,
+      droppedFrames: 0,
+      bitrateKbps: null,
+      latencySec: null,
+      adBreak: false
+    });
+  }
+
+  unmountSource(sourceId) {
+    const entry = this.players.get(sourceId);
+    if (!entry) return;
+    if (entry.hls) {
+      try { entry.hls.destroy(); } catch { /* ignore */ }
+    }
+    if (entry.video) {
+      try {
+        entry.video.pause();
+        entry.video.removeAttribute('src');
+        entry.video.load();
+        entry.video.remove();
+      } catch { /* ignore */ }
+    }
+    if (entry.iframe) {
+      entry.iframe.remove();
+    }
+    this.players.delete(sourceId);
+  }
+
+  inspectAll() {
+    for (const [sourceId, entry] of this.players.entries()) {
+      if (entry.isIframeOnly) {
+        this.onMetricsUpdate(sourceId, {
+          light: 'green',
+          freeze: false,
+          blackScreen: false,
+          fps: null,
+          droppedFrames: 0,
+          bitrateKbps: null,
+          latencySec: null,
+          adBreak: false
+        });
+        continue;
+      }
+
+      const v = entry.video;
+      const now = performance.now();
+      const dtSec = Math.max(0.5, (now - entry.lastCheckTs) / 1000);
+      entry.lastCheckTs = now;
+
+      if (v.getVideoPlaybackQuality) {
+        const q = v.getVideoPlaybackQuality();
+        const deltaFrames = q.totalVideoFrames - entry.lastDecodedFrames;
+        entry.lastDecodedFrames = q.totalVideoFrames;
+        entry.fps = Math.max(0, Math.round(deltaFrames / dtSec));
+        entry.droppedFrames = q.droppedVideoFrames;
+      }
+
+      if (entry.hls && typeof entry.hls.latency === 'number') {
+        entry.latencySec = Number(entry.hls.latency.toFixed(1));
+      }
+
+      let freeze = false;
+      let blackScreen = false;
+
+      if (!v.paused && !v.ended && v.readyState >= 2 && v.videoWidth > 0 && !entry.adBreak) {
+        try {
+          this.ctx.drawImage(v, 0, 0, 32, 18);
+          const pixels = this.ctx.getImageData(0, 0, 32, 18).data;
+          let lumaSum = 0;
+          let diffSum = 0;
+          const totalPx = 32 * 18;
+
+          for (let i = 0; i < pixels.length; i += 4) {
+            const luma = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+            lumaSum += luma;
+            if (entry.prevFrame) {
+              diffSum += Math.abs(pixels[i] - entry.prevFrame[i]) +
+                         Math.abs(pixels[i + 1] - entry.prevFrame[i + 1]) +
+                         Math.abs(pixels[i + 2] - entry.prevFrame[i + 2]);
+            }
+          }
+
+          const meanLuma = lumaSum / totalPx;
+          const meanDiff = entry.prevFrame ? diffSum / (totalPx * 3) : 99;
+          entry.prevFrame = new Uint8ClampedArray(pixels);
+
+          entry.freezeSeconds = meanDiff < 1.2 ? entry.freezeSeconds + 1 : 0;
+          entry.blackSeconds = meanLuma < 8 ? entry.blackSeconds + 1 : 0;
+
+          freeze = entry.freezeSeconds >= 6;
+          blackScreen = entry.blackSeconds >= 5;
+        } catch { /* cross-origin canvas fallback */ }
+      }
+
+      if (freeze) this.onFault(sourceId, 'VIDEO_FREEZE', 'Imagen congelada en directo (>6 s)');
+      if (blackScreen) this.onFault(sourceId, 'VIDEO_BLACK', 'Pantalla negra detectada (>5 s)');
+
+      // Histéresis del semáforo: entrar tras 3s/5s, salir tras 4s limpios
+      const hasCritical = freeze || blackScreen;
+      const hasWarning = entry.waitingCount > 2 || (entry.fps !== null && entry.fps < 15);
+
+      if (hasCritical || hasWarning) {
+        entry.badStreakSec++;
+        entry.goodStreakSec = 0;
+        if (hasCritical && entry.badStreakSec >= 5) entry.light = 'red';
+        else if (entry.badStreakSec >= 3 && entry.light !== 'red') entry.light = 'amber';
+      } else {
+        entry.goodStreakSec++;
+        entry.badStreakSec = 0;
+        if (entry.goodStreakSec >= 4) {
+          entry.light = 'green';
+          entry.waitingCount = 0;
+        }
+      }
+
+      this.onMetricsUpdate(sourceId, {
+        light: entry.light,
+        freeze,
+        blackScreen,
+        fps: entry.fps,
+        droppedFrames: entry.droppedFrames,
+        bitrateKbps: entry.bitrateKbps,
+        latencySec: entry.latencySec,
+        adBreak: entry.adBreak
+      });
+    }
+  }
+}
