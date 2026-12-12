@@ -72,8 +72,12 @@ export class VideoEngine {
       });
 
       hls.on(window.Hls.Events.ERROR, (_evt, errData) => {
-        if (errData.fatal && useCors) {
-          this.mountHlsSource(source, containerEl, ecoMode, null, false);
+        if (errData.fatal) {
+          if (useCors) {
+            this.mountHlsSource(source, containerEl, ecoMode, null, false);
+          } else if (source.platform === 'kick') {
+            this.mountKickIframe(source, containerEl);
+          }
         }
       });
 
