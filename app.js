@@ -195,7 +195,8 @@ function mountPlayerForSource(src) {
         videoEngine.mountKickIframe(src, stage);
       }
     }
-    if (!audioEngine.activeSourceId) {
+    // Solo mostramos el aviso si NO hay HLS y NO hay audio activo (evita el flash previo a MANIFEST_PARSED)
+    if (!src.playbackUrl && !audioEngine.activeSourceId) {
       ui.renderAudioMetrics({
         status: STATUS.SIN_DATOS,
         note: 'SOLO VIDEO EMBED'
@@ -229,6 +230,7 @@ function retrySource(id) {
   const src = store.sources.get(id);
   const conn = connectors.get(id);
   if (src && conn) {
+    videoEngine.unmountSource(id);
     conn.stop();
     conn.start();
   }
