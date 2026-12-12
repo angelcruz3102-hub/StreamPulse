@@ -1,9 +1,6 @@
 import { STATUS, store, setDiagnostic, getSavedKickChatId, saveKickChatId } from '../state.js';
 
-const PUSHER_HOSTS = [
-  'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false',
-  'wss://ws-us3.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false'
-];
+const PUSHER_WS_URL = 'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false';
 
 export class KickConnector {
   constructor(source, callbacks) {
@@ -14,7 +11,6 @@ export class KickConnector {
     this.reconnectTimer = null;
     this.connectTimeout = null;
     this.backoffMs = 1000;
-    this.hostIndex = 0;
     this.closed = false;
     this.chatroomId = getSavedKickChatId(source.slug);
   }
@@ -74,7 +70,6 @@ export class KickConnector {
       }
     }
 
-    // Si el Worker no trajo playbackUrl o chatroomId, intentar directo desde el navegador
     if (!resolved || !resolved.playbackUrl || !resolved.chatroomId) {
       try {
         const res = await fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(slug)}`, {
@@ -111,7 +106,8 @@ export class KickConnector {
       }
       if (resolved.startedAt) this.source.startedAt = resolved.startedAt;
 
-      if (resolved.chatroomId && !this.chatroomId) {
+      const prevChatId = this.chatroomId;
+      if (resolved.chatroomId) {
         this.chatroomId = Number(resolved.chatroomId);
         saveKickChatId(slug, this.chatroomId);
       }
@@ -122,6 +118,8 @@ export class KickConnector {
 
       if (!isPoll) {
         this.cb.onPlaybackReady(this.source);
+      } else if (this.chatroomId && this.chatroomId !== prevChatId) {
+        this.connectPusher(this.chatroomId);
       }
 
       this.source.needsManualKickId = !this.chatroomId;
@@ -136,7 +134,7 @@ export class KickConnector {
       setDiagnostic(diagKey, {
         name: `Kick API (${slug})`,
         status: STATUS.OK,
-        lastResponse: `${resolved.live ? 'EN VIVO' : 'Offline'} · ChatID: ${this.chatroomId || '—'} · HLS: ${this.source.playbackUrl ? 'Sí' : 'Embed'}`,
+        lastResponse: `${resolved.live ? 'EN VIVO' : 'Offline'} · Sala: #${this.chatroomId || '—'} · Video: ${this.source.playbackUrl ? 'HLS' : 'Embed'}`,
         retryFn: () => this.resolveChannel()
       });
     } else if (!this.chatroomId) {
@@ -162,31 +160,25 @@ export class KickConnector {
 
     const slug = this.source.slug;
     const diagKey = `${this.source.id}:chat`;
-    const wsUrl = PUSHER_HOSTS[this.hostIndex % PUSHER_HOSTS.length];
     this.source.chatStatus = STATUS.CONECTANDO;
     this.cb.onStateChange();
 
     setDiagnostic(diagKey, {
       name: `Kick Chat (${slug} · sala #${chatroomId})`,
       status: STATUS.CONECTANDO,
-      lastResponse: `Conectando a ${new URL(wsUrl).hostname}...`,
+      lastResponse: 'Conectando a ws-us2.pusher.com...',
       retryFn: () => this.connectPusher(chatroomId)
     });
 
     clearTimeout(this.connectTimeout);
     this.connectTimeout = setTimeout(() => {
       if (this.source.chatStatus !== STATUS.OK) {
-        if (this.hostIndex === 0) {
-          this.hostIndex = 1;
-          this.connectPusher(chatroomId);
-          return;
-        }
-        this.handlePusherError(`Timeout 12s en sala #${chatroomId}`);
+        this.handlePusherError(`Timeout 12s conectando a sala #${chatroomId}`);
       }
-    }, 6000);
+    }, 12000);
 
     try {
-      this.ws = new WebSocket(wsUrl);
+      this.ws = new WebSocket(PUSHER_WS_URL);
     } catch (err) {
       this.handlePusherError(`WebSocket bloqueado: ${err.message}`);
       return;
@@ -214,13 +206,13 @@ export class KickConnector {
         setDiagnostic(diagKey, {
           name: `Kick Chat (${slug} · sala #${chatroomId})`,
           status: STATUS.OK,
-          lastResponse: `Conectado a chatrooms.${chatroomId}.v2`,
+          lastResponse: `Suscrito a chatrooms.${chatroomId}.v2`,
           retryFn: () => this.connectPusher(chatroomId)
         });
         this.cb.onStateChange();
-      } else if (frame.event === 'pusher:error') {
+      } else if (frame.event === 'pusher:error' || frame.event === 'pusher:subscription_error') {
         const msg = frame.data?.message || JSON.stringify(frame.data);
-        this.handlePusherError(`Pusher error: ${msg}`);
+        this.handlePusherError(`Pusher rechazó sala #${chatroomId}: ${msg}`);
       } else if (frame.event === 'pusher:ping') {
         this.ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
       } else if (
