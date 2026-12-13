@@ -7,10 +7,8 @@ import { VideoEngine } from './video-engine.js';
 import { ChatRadar } from './radar.js';
 import { HypeEngine } from './hype.js';
 import { AlertManager } from './alerts.js';
-import { ModeratorRoom } from './room.js';
 import { UIController } from './ui.js';
 import {
-  h,
   sanitizeCsvCell,
   sanitizeFilename,
   sanitizeText
@@ -46,288 +44,36 @@ const hype = new HypeEngine((label) => addMarker(label, true));
 
 const audioEngine = new AudioEngine(
   (metrics) => {
-    if (!periodicAudio.isActive()) {
-      ui.renderAudioMetrics(metrics);
-      updateAudioTrafficLight(metrics);
-      if (typeof metrics.rmsDb === 'number') hype.recordLoudness(metrics.rmsDb);
-    }
+    ui.renderAudioMetrics(metrics);
+    updateAudioTrafficLight(metrics);
+    if (typeof metrics.rmsDb === 'number') hype.recordLoudness(metrics.rmsDb);
   },
   (sourceId, code, spoken) => {
-    if (periodicAudio.isActive()) return;
     const src = store.sources.get(sourceId);
     const name = src ? src.platform.toUpperCase() : 'Stream';
     const isCrit = code === 'AUDIO_MUTED' || code === 'AUDIO_CLIPPING';
-    ui.triggerScreenFlash(isCrit ? 'red' : 'mamey');
+    ui.triggerScreenFlash?.(isCrit ? 'red' : 'mamey');
     alerts.trigger(name, code, `${name}: ${spoken}`, isCrit ? 'critical' : 'warning');
   }
 );
 
 function updateAudioTrafficLight(m) {
   if (!m || m.status === STATUS.SIN_DATOS) {
-    ui.setTrafficLight('audio', 'neutral', 'En espera');
+    ui.setTrafficLight?.('audio', 'neutral', 'En espera');
     return;
   }
   if (m.muted) {
-    ui.setTrafficLight('audio', 'red', 'Silencio / Mute');
+    ui.setTrafficLight?.('audio', 'red', 'Silencio / Mute');
   } else if (m.clipping) {
-    ui.setTrafficLight('audio', 'red', 'Saturando');
+    ui.setTrafficLight?.('audio', 'red', 'Saturando');
   } else if (m.noisy) {
-    ui.setTrafficLight('audio', 'mamey', 'Interferencia');
+    ui.setTrafficLight?.('audio', 'mamey', 'Interferencia');
   } else if (m.lowVoice) {
-    ui.setTrafficLight('audio', 'mamey', 'Voz baja');
+    ui.setTrafficLight?.('audio', 'mamey', 'Voz baja');
   } else {
-    ui.setTrafficLight('audio', 'green', 'Óptimo OK');
+    ui.setTrafficLight?.('audio', 'green', 'Óptimo OK');
   }
 }
-
-/**
- * Analizador periódico adaptativo de audio:
- * - Ventana de grabación/muestreo de 4 segundos (20 lecturas x 200 ms).
- * - Si el audio sale OK: espera 30 segundos (o 1 min según modo) para volver a analizar.
- * - Si detecta interferencia, silencio, voz baja o saturación: vuelve a probar cada 5 s (o 10 s)
- *   hasta que regrese a OK, encendiendo el semáforo y el flash visual sin molestar con sonido si está silenciado.
- */
-class AdaptiveAudioSampler {
-  constructor() {
-    this.stream = null;
-    this.ctx = null;
-    this.analyser = null;
-    this.nextTimer = null;
-    this.sampling = false;
-    this.okIntervalMs = 30000;
-    this.retryIntervalMs = 5000;
-    this.modeLabel = '';
-  }
-
-  isActive() {
-    return Boolean(this.stream && this.analyser);
-  }
-
-  setMode(modeValue) {
-    if (modeValue === 'adaptive-10') {
-      this.okIntervalMs = 30000;
-      this.retryIntervalMs = 10000;
-    } else if (modeValue === '60000') {
-      this.okIntervalMs = 60000;
-      this.retryIntervalMs = 10000;
-    } else {
-      this.okIntervalMs = 30000;
-      this.retryIntervalMs = 5000;
-    }
-    if (this.isActive() && !this.sampling) {
-      this.scheduleNext(this.retryIntervalMs);
-    }
-  }
-
-  async toggleCapture() {
-    if (this.isActive()) {
-      this.stop();
-      return false;
-    }
-
-    let mediaStream = null;
-    let label = 'Sistema / Pestaña';
-
-    if (navigator.mediaDevices?.getDisplayMedia) {
-      try {
-        const displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-          audio: true
-        });
-        for (const vTrack of displayStream.getVideoTracks()) {
-          vTrack.stop();
-        }
-        if (displayStream.getAudioTracks().length > 0) {
-          mediaStream = displayStream;
-        }
-      } catch {
-        // En móvil pasa directo a captura de micrófono sin cancelación artificial
-      }
-    }
-
-    if (!mediaStream && navigator.mediaDevices?.getUserMedia) {
-      mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false
-        }
-      });
-      label = 'Micrófono / Ambiente';
-    }
-
-    if (!mediaStream) {
-      throw new Error('El navegador no permitió capturar audio');
-    }
-
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    this.ctx = new AudioCtx();
-    const sourceNode = this.ctx.createMediaStreamSource(mediaStream);
-    this.analyser = this.ctx.createAnalyser();
-    this.analyser.fftSize = 2048;
-    this.analyser.smoothingTimeConstant = 0.25;
-    sourceNode.connect(this.analyser);
-
-    this.stream = mediaStream;
-    this.modeLabel = label;
-
-    for (const track of mediaStream.getAudioTracks()) {
-      track.onended = () => this.stop();
-    }
-
-    this.runSampleWindow();
-    return true;
-  }
-
-  scheduleNext(delayMs) {
-    clearTimeout(this.nextTimer);
-    this.nextTimer = setTimeout(() => {
-      if (this.isActive()) this.runSampleWindow();
-    }, delayMs);
-  }
-
-  runSampleWindow() {
-    if (!this.isActive() || this.sampling) return;
-    this.sampling = true;
-    clearTimeout(this.nextTimer);
-
-    const badge = document.getElementById('audioStateBadge');
-    if (badge) {
-      badge.textContent = 'ANALIZANDO (4s)...';
-      badge.className = 'badge badge-warn';
-    }
-
-    const timeBuf = new Float32Array(this.analyser.fftSize);
-    const freqBuf = new Uint8Array(this.analyser.frequencyBinCount);
-    const sampleRate = this.ctx?.sampleRate || 48000;
-
-    let ticks = 0;
-    const maxTicks = 20; // 20 x 200 ms = 4 segundos exactos de ventana
-    let sumSqTotal = 0;
-    let totalSamples = 0;
-    let maxPeak = 0;
-    let clippedSamples = 0;
-    const frameRmsList = [];
-    let humEnergySum = 0;
-    let totalSpectrumSum = 0;
-
-    const sampleTick = () => {
-      if (!this.isActive()) {
-        this.sampling = false;
-        return;
-      }
-
-      this.analyser.getFloatTimeDomainData(timeBuf);
-      this.analyser.getByteFrequencyData(freqBuf);
-
-      let frameSq = 0;
-      for (let i = 0; i < timeBuf.length; i++) {
-        const s = timeBuf[i];
-        const abs = Math.abs(s);
-        frameSq += s * s;
-        sumSqTotal += s * s;
-        if (abs > maxPeak) maxPeak = abs;
-        if (abs >= 0.985) clippedSamples++;
-      }
-      totalSamples += timeBuf.length;
-      const frameRms = Math.sqrt(frameSq / timeBuf.length);
-      frameRmsList.push(frameRms > 1e-6 ? 20 * Math.log10(frameRms) : -60);
-
-      const binHz = sampleRate / this.analyser.fftSize;
-      for (let b = 1; b < freqBuf.length; b++) {
-        const hz = b * binHz;
-        const val = freqBuf[b];
-        totalSpectrumSum += val;
-        if (hz >= 45 && hz <= 130) {
-          humEnergySum += val;
-        }
-      }
-
-      ticks++;
-      if (ticks < maxTicks) {
-        setTimeout(sampleTick, 200);
-        return;
-      }
-
-      this.sampling = false;
-
-      const globalRms = totalSamples > 0 ? Math.sqrt(sumSqTotal / totalSamples) : 0;
-      const rmsDb = Math.max(-60, Math.min(0, globalRms > 1e-6 ? 20 * Math.log10(globalRms) : -60));
-      const peakDb = Math.max(-60, Math.min(0, maxPeak > 1e-6 ? 20 * Math.log10(maxPeak) : -60));
-
-      frameRmsList.sort((a, b) => a - b);
-      const noiseFloorDb = frameRmsList[Math.floor(frameRmsList.length * 0.2)] ?? -60;
-
-      const muted = rmsDb < -52;
-      const clipping = peakDb >= -1.0 || clippedSamples > 20;
-      const humRatio = totalSpectrumSum > 0 ? humEnergySum / totalSpectrumSum : 0;
-      const noisy = !muted && (noiseFloorDb > -32 || humRatio > 0.42);
-      const lowVoice = !muted && rmsDb < -28;
-      const voiceLabel = muted ? 'Sin voz' : lowVoice ? 'Bajo' : rmsDb > -9 ? 'Muy alto' : 'Óptimo';
-
-      const hasIssue = muted || clipping || noisy || lowVoice;
-      const nextWaitMs = hasIssue ? this.retryIntervalMs : this.okIntervalMs;
-      const status = hasIssue ? (muted || clipping ? STATUS.ERROR : STATUS.ALERTA) : STATUS.OK;
-
-      const metrics = {
-        status,
-        rmsDb,
-        peakDb,
-        noiseFloorDb,
-        muted,
-        lowVoice,
-        voiceLabel,
-        clipping,
-        noisy,
-        sourceNote: `${hasIssue ? 'Revisión' : 'OK'} · próx. en ${nextWaitMs / 1000}s`
-      };
-
-      ui.renderAudioMetrics(metrics);
-      updateAudioTrafficLight(metrics);
-
-      if (typeof rmsDb === 'number') hype.recordLoudness(rmsDb);
-
-      if (muted) {
-        ui.triggerScreenFlash('red');
-        alerts.trigger('AUDIO', 'AUDIO_MUTED', 'Silencio detectado en el audio.', 'critical');
-      } else if (clipping) {
-        ui.triggerScreenFlash('red');
-        alerts.trigger('AUDIO', 'AUDIO_CLIPPING', 'Saturación fuerte de audio detectada.', 'critical');
-      } else if (noisy) {
-        ui.triggerScreenFlash('mamey');
-        alerts.trigger('AUDIO', 'AUDIO_NOISE', 'Interferencia o ruido detectado en el audio.', 'warning');
-      } else if (lowVoice) {
-        ui.triggerScreenFlash('mamey');
-      }
-
-      this.scheduleNext(nextWaitMs);
-    };
-
-    sampleTick();
-  }
-
-  stop() {
-    clearTimeout(this.nextTimer);
-    this.nextTimer = null;
-    this.sampling = false;
-    if (this.stream) {
-      for (const t of this.stream.getTracks()) {
-        try { t.stop(); } catch { /* ignore */ }
-      }
-      this.stream = null;
-    }
-    if (this.ctx) {
-      try { this.ctx.close(); } catch { /* ignore */ }
-      this.ctx = null;
-    }
-    this.analyser = null;
-    ui.setAudioCaptureActive(false);
-    ui.renderAudioMetrics({ status: STATUS.SIN_DATOS, note: 'LISTO · 30s OK / 5s FALLO' });
-    ui.setTrafficLight('audio', 'neutral', 'En espera');
-  }
-}
-
-const periodicAudio = new AdaptiveAudioSampler();
 
 const videoEngine = new VideoEngine(
   (sourceId, metrics) => {
@@ -341,7 +87,7 @@ const videoEngine = new VideoEngine(
   (sourceId, code, spoken) => {
     const src = store.sources.get(sourceId);
     const name = src ? src.platform.toUpperCase() : 'Stream';
-    ui.triggerScreenFlash('red');
+    ui.triggerScreenFlash?.('red');
     alerts.trigger(name, code, `${name} ${spoken}`, 'critical');
   }
 );
@@ -353,8 +99,8 @@ const videoEngine = new VideoEngine(
 function evaluateStreamHealthAndTrafficLight() {
   const sources = [...store.sources.values()];
   if (sources.length === 0) {
-    ui.setTrafficLight('video', 'neutral', 'En espera');
-    ui.setTrafficLight('signal', 'neutral', 'En espera');
+    ui.setTrafficLight?.('video', 'neutral', 'En espera');
+    ui.setTrafficLight?.('signal', 'neutral', 'En espera');
     return;
   }
 
@@ -400,7 +146,7 @@ function evaluateStreamHealthAndTrafficLight() {
             : '';
 
   const isSourceDead = active.status === STATUS.ERROR || vm.freeze || vm.blackScreen || stalledVideo;
-  const isLowRes = resHeight > 0 && resHeight < 1000; // Bajó de Full HD a 720p o 480p
+  const isLowRes = resHeight > 0 && resHeight < 1000;
   const isLowFps = typeof measuredFps === 'number' && measuredFps > 0 && measuredFps < 45;
   const latency = active.lastLatencyMs;
   const isHighLatency = typeof latency === 'number' && latency > 2500;
@@ -409,31 +155,31 @@ function evaluateStreamHealthAndTrafficLight() {
   let videoStateText = 'Activa OK';
   if (isSourceDead) {
     videoStateText = vm.blackScreen ? 'Pantalla negra' : 'Congelada / Corte';
-    ui.setTrafficLight('video', 'red', videoStateText);
-    ui.triggerScreenFlash('red');
+    ui.setTrafficLight?.('video', 'red', videoStateText);
+    ui.triggerScreenFlash?.('red');
   } else if (isLowRes || isLowFps) {
     videoStateText = isLowRes
       ? `${resTag} · Calidad bajando`
       : `FPS bajos (${measuredFps} fps)`;
-    ui.setTrafficLight('video', 'mamey', videoStateText);
-    ui.triggerScreenFlash('mamey');
+    ui.setTrafficLight?.('video', 'mamey', videoStateText);
+    ui.triggerScreenFlash?.('mamey');
   } else {
     videoStateText = resTag ? `${resTag} · Fluida` : 'Fluida OK';
-    ui.setTrafficLight('video', 'green', videoStateText);
+    ui.setTrafficLight?.('video', 'green', videoStateText);
   }
 
   // 2. Semáforo SEÑAL
   if (active.status === STATUS.ERROR || isSourceDead) {
-    ui.setTrafficLight('signal', 'red', 'Señal perdida');
-    ui.triggerScreenFlash('red');
+    ui.setTrafficLight?.('signal', 'red', 'Señal perdida');
+    ui.triggerScreenFlash?.('red');
   } else if (active.status === STATUS.CONECTANDO) {
-    ui.setTrafficLight('signal', 'mamey', 'Conectando...');
+    ui.setTrafficLight?.('signal', 'mamey', 'Conectando...');
   } else if (isLowRes || isHighLatency) {
     const reason = isLowRes ? `Bajando (${resTag})` : `Lenta (${latency} ms)`;
-    ui.setTrafficLight('signal', 'mamey', reason);
+    ui.setTrafficLight?.('signal', 'mamey', reason);
   } else {
     const okSig = typeof latency === 'number' ? `Estable (${latency} ms)` : 'Estable OK';
-    ui.setTrafficLight('signal', 'green', okSig);
+    ui.setTrafficLight?.('signal', 'green', okSig);
   }
 
   ui.renderVideoSummary(
@@ -448,19 +194,6 @@ function evaluateStreamHealthAndTrafficLight() {
 }
 
 setInterval(() => evaluateStreamHealthAndTrafficLight(), 3000);
-
-const room = new ModeratorRoom((snapshot) => {
-  const banner = document.getElementById('modeBanner');
-  banner.textContent = '👁️ SALA DE MODERADOR (SOLO LECTURA P2P CIFRADA)';
-  banner.className = 'top-banner room-mode';
-  document.getElementById('totalViewers').textContent = sanitizeText(snapshot.totalViewers ?? '—', 20);
-  if (Array.isArray(snapshot.radarTop)) {
-    ui.updateRadar(snapshot.radarTop, snapshot.chatStats || { msgsPerMin: 0, activeUsers: 0 });
-  }
-  if (snapshot.latestAlert) {
-    alerts.trigger('SALA', snapshot.latestAlert.code, snapshot.latestAlert.text, 'critical');
-  }
-});
 
 const ui = new UIController({
   onConnectInput: (raw) => connectFromText(raw),
@@ -477,7 +210,6 @@ const ui = new UIController({
     if (conn && conn.setManualChatroomId) conn.setManualChatroomId(chatroomId);
   },
   onSelectAudioMaster: (val) => {
-    store.audioMasterId = val;
     if (val === 'auto') {
       const first = [...store.sources.keys()].find((k) => !k.startsWith('youtube:'));
       if (first) audioEngine.selectSource(first);
@@ -485,23 +217,14 @@ const ui = new UIController({
       audioEngine.selectSource(val);
     }
   },
-  onToggleAudioCapture: async () => {
-    try {
-      const active = await periodicAudio.toggleCapture();
-      ui.setAudioCaptureActive(active);
-    } catch (err) {
-      ui.flashAlert('warning', sanitizeText(err.message || 'No se pudo iniciar el análisis de audio', 100));
-    }
-  },
-  onChangeAudioInterval: (val) => {
-    periodicAudio.setMode(val);
-  },
   onToggleEco: () => {
     store.ecoMode = !store.ecoMode;
     document.body.classList.toggle('eco-active', store.ecoMode);
     const btn = document.getElementById('btnEcoMode');
-    btn.classList.toggle('active', store.ecoMode);
-    btn.textContent = `🔋 Modo Ahorro IRL: ${store.ecoMode ? 'ON' : 'OFF'}`;
+    if (btn) {
+      btn.classList.toggle('active', store.ecoMode);
+      btn.textContent = `🔋 Modo Ahorro IRL: ${store.ecoMode ? 'ON' : 'OFF'}`;
+    }
   },
   onMuteAlerts: () => {
     alerts.muteFor(5);
@@ -513,33 +236,6 @@ const ui = new UIController({
     }, 300000);
   },
   onExport: (fmt) => exportMarkers(fmt),
-  onCreateRoom: async () => {
-    try {
-      const url = await room.createHostRoom(() => ({
-        totalViewers: document.getElementById('totalViewers').textContent,
-        radarTop: radar.computeTrends().items.slice(0, 3),
-        chatStats: radar.getStats()
-      }));
-      const box = document.getElementById('roomShareBox');
-      box.classList.remove('hidden');
-
-      const inputEl = h('input', {
-        type: 'text',
-        readonly: true,
-        value: url,
-        'aria-label': 'Enlace cifrado para moderadores'
-      });
-      const copyBtn = h('button', { className: 'btn-primary btn-xs', type: 'button' }, 'Copiar');
-      copyBtn.onclick = () => {
-        navigator.clipboard?.writeText(url);
-        ui.flashAlert('info', 'Enlace de moderador copiado');
-      };
-
-      box.replaceChildren(h('span', null, 'Enlace moderador:'), inputEl, copyBtn);
-    } catch (err) {
-      ui.flashAlert('warning', `No se pudo crear la sala P2P: ${sanitizeText(err.message, 80)}`);
-    }
-  },
   onRadarPin: (key) => {
     radar.pin(key);
     refreshRadar();
@@ -554,6 +250,8 @@ const ui = new UIController({
 function connectFromText(raw) {
   if (store.demoMode) toggleDemoMode();
   alerts.requestWakeLock();
+  // Desbloquea AudioContext dentro del clic del usuario para analizar el stream interno en silencio
+  audioEngine.unlock();
 
   const items = parseStreamInputs(raw);
   if (!items.length) {
@@ -614,35 +312,47 @@ function mountPlayerForSource(src) {
 
   if (src.platform === 'youtube') {
     videoEngine.mountYouTubeIframe(src, stage);
+    if (!audioEngine.activeSourceId) {
+      ui.renderAudioMetrics({
+        status: STATUS.SIN_DATOS,
+        note: 'SOLO VIDEO (EMBED)'
+      });
+    }
   } else if (src.platform === 'kick') {
     if (!videoEngine.players.has(src.id)) {
       if (src.playbackUrl) {
         videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
-          if (store.audioMasterId === 'auto' || store.audioMasterId === sourceId) {
-            audioEngine.attachVideoElement(sourceId, videoEl);
-          }
+          audioEngine.attachVideoElement(sourceId, videoEl);
         });
       } else {
         videoEngine.mountKickIframe(src, stage);
       }
     }
+    if (!src.playbackUrl && !audioEngine.activeSourceId) {
+      ui.renderAudioMetrics({
+        status: STATUS.SIN_DATOS,
+        note: 'SOLO VIDEO (EMBED)'
+      });
+    }
   } else if (src.platform === 'twitch') {
     if (!videoEngine.players.has(src.id)) {
       if (src.playbackUrl) {
         videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
-          if (store.audioMasterId === 'auto' || store.audioMasterId === sourceId) {
-            audioEngine.attachVideoElement(sourceId, videoEl);
-          }
+          audioEngine.attachVideoElement(sourceId, videoEl);
         });
       } else {
         videoEngine.mountTwitchIframe(src, stage);
       }
     }
+    if (!src.playbackUrl && !audioEngine.activeSourceId) {
+      ui.renderAudioMetrics({
+        status: STATUS.SIN_DATOS,
+        note: 'SOLO VIDEO (EMBED)'
+      });
+    }
   } else if (src.playbackUrl) {
     videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
-      if (store.audioMasterId === 'auto' || store.audioMasterId === sourceId) {
-        audioEngine.attachVideoElement(sourceId, videoEl);
-      }
+      audioEngine.attachVideoElement(sourceId, videoEl);
     });
   }
   evaluateStreamHealthAndTrafficLight();
@@ -827,6 +537,5 @@ document.addEventListener('visibilitychange', () => {
     alerts.requestWakeLock();
   }
 });
-room.joinFromHash().catch(() => {});
 ui.setMode(store.mode);
 ui.renderAll();
