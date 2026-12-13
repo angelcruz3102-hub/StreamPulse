@@ -4,7 +4,9 @@ compatibility_date = "2026-01-15"
 
 [vars]
 ALLOWED_ORIGIN = "https://angelcruz3102-hub.github.io"
+YT_DAILY_QUOTA_LIMIT = "8500"
 
-# Configura tus secrets con:
-# npx wrangler secret put KICK_CLIENT_ID
-# npx wrangler secret put KICK_CLIENT_SECRET
+# Secrets en Cloudflare Workers (Settings -> Variables and Secrets):
+# - KICK_CLIENT_ID
+# - KICK_CLIENT_SECRET
+# - YOUTUBE_API_KEY (opcional; si no existe o no está habilitada, usa modo oficial sin cuota)
