@@ -1,458 +1,356 @@
-import { STATUS, store, computeGlobalStatus, getYtQuota } from './state.js';
+import { STATUS, store } from './state.js';
 
-const STATUS_META = {
-  [STATUS.SIN_DATOS]: { cls: 'badge-neutral', text: 'SIN DATOS — —' },
-  [STATUS.CONECTANDO]: { cls: 'badge-connecting', text: 'CONECTANDO...' },
-  [STATUS.ERROR]: { cls: 'badge-error', text: 'ERROR' },
-  [STATUS.OK]: { cls: 'badge-ok', text: 'OK' }
-};
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatDuration(startedAt) {
+  if (!startedAt) return '—';
+  const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
 
 export class UIController {
   constructor(handlers) {
     this.h = handlers;
-    this.autoScroll = true;
-    this.pendingMessages = [];
     this.radarItems = [];
-    this.radarIdx = 0;
-    this.radarTick = 0;
-
+    this.radarIndex = 0;
+    this.chatQueue = [];
     this.bindEvents();
-    this.startRenderLoops();
+    setInterval(() => this.flushChatQueue(), 180);
   }
 
   bindEvents() {
+    const input = document.getElementById('streamInput');
+    document.getElementById('btnConnect').onclick = () => {
+      const val = input.value.trim();
+      if (!val) return;
+      this.h.onConnectInput(val);
+      input.value = '';
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('btnConnect').click();
+    });
+
     document.getElementById('btnModeStudio').onclick = () => this.setMode('studio');
     document.getElementById('btnModeIrl').onclick = () => this.setMode('irl');
 
-    document.getElementById('connectForm').onsubmit = (e) => {
-      e.preventDefault();
-      const input = document.getElementById('streamInput');
-      this.h.onConnectInput(input.value);
-      input.value = '';
-    };
-
-    document.getElementById('btnDemoMode').onclick = () => this.h.onToggleDemo();
-    document.getElementById('btnMuteAlerts').onclick = () => this.h.onMuteAlerts();
+    document.getElementById('audioMasterSelect').onchange = (e) => this.h.onSelectAudioMaster(e.target.value);
     document.getElementById('btnEcoMode').onclick = () => this.h.onToggleEco();
-    document.getElementById('btnMarkMoment').onclick = () => this.h.onManualMarker();
+    document.getElementById('btnMuteAlerts').onclick = () => this.h.onMuteAlerts();
+    document.getElementById('btnManualMarker').onclick = () => this.h.onManualMarker();
     document.getElementById('btnExportCsv').onclick = () => this.h.onExport('csv');
     document.getElementById('btnExportJson').onclick = () => this.h.onExport('json');
-    document.getElementById('btnTwitchClip').onclick = () => this.h.onCreateTwitchClip();
     document.getElementById('btnCreateRoom').onclick = () => this.h.onCreateRoom();
-
-    document.getElementById('audioMasterSelect').onchange = (e) => {
-      this.h.onSelectAudioMaster(e.target.value);
-    };
-
-    document.getElementById('btnRadarPrev').onclick = () => this.stepRadar(-1);
-    document.getElementById('btnRadarNext').onclick = () => this.stepRadar(1);
+    document.getElementById('btnDemo').onclick = () => this.h.onToggleDemo();
 
     document.getElementById('btnClearChat').onclick = () => {
-      store.messages = [];
       document.getElementById('chatFeed').innerHTML = '';
     };
 
-    const feed = document.getElementById('chatFeed');
-    feed.addEventListener('scroll', () => {
-      const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 45;
-      this.autoScroll = nearBottom;
-      document.getElementById('btnResumeScroll').classList.toggle('hidden', nearBottom);
+    document.getElementById('btnRadarPrev').onclick = () => {
+      if (!this.radarItems.length) return;
+      this.radarIndex = (this.radarIndex - 1 + this.radarItems.length) % this.radarItems.length;
+      this.renderRadarCard();
+    };
+    document.getElementById('btnRadarNext').onclick = () => {
+      if (!this.radarItems.length) return;
+      this.radarIndex = (this.radarIndex + 1) % this.radarItems.length;
+      this.renderRadarCard();
+    };
+
+    // Modal limpio de notificaciones
+    const modal = document.getElementById('configModal');
+    document.getElementById('btnConfig').onclick = () => {
+      document.getElementById('cfgSoundEnabled').checked = store.config.soundEnabled !== false;
+      document.getElementById('cfgVoiceEnabled').checked = store.config.voiceEnabled !== false;
+      document.getElementById('cfgCriticalOnly').checked = Boolean(store.config.criticalOnly);
+      modal.classList.remove('hidden');
+    };
+    document.getElementById('btnCloseConfig').onclick = () => modal.classList.add('hidden');
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.classList.add('hidden');
     });
 
-    document.getElementById('btnResumeScroll').onclick = () => {
-      this.autoScroll = true;
-      feed.scrollTop = feed.scrollHeight;
-      document.getElementById('btnResumeScroll').classList.add('hidden');
+    document.getElementById('btnModalMute5').onclick = () => {
+      this.h.onMuteAlerts();
+      modal.classList.add('hidden');
     };
 
-    // Modal de Configuración
-    const modal = document.getElementById('settingsModal');
-    document.getElementById('btnOpenSettings').onclick = () => {
-      this.populateSettingsModal();
-      modal.showModal();
-    };
-    document.getElementById('btnSaveSettings').onclick = () => {
+    document.getElementById('btnSaveConfig').onclick = () => {
       this.h.onSaveSettings({
-        workerUrl: document.getElementById('cfgWorkerUrl').value.trim(),
-        ytApiKey: document.getElementById('cfgYtApiKey').value.trim(),
-        voiceAlerts: document.getElementById('cfgVoiceAlerts').checked,
-        ntfyTopic: document.getElementById('cfgNtfyTopic').value.trim(),
-        tgToken: document.getElementById('cfgTgToken').value.trim(),
-        tgChatId: document.getElementById('cfgTgChatId').value.trim(),
-        twitchToken: document.getElementById('cfgTwitchToken').value.trim()
+        soundEnabled: document.getElementById('cfgSoundEnabled').checked,
+        voiceEnabled: document.getElementById('cfgVoiceEnabled').checked,
+        criticalOnly: document.getElementById('cfgCriticalOnly').checked
       });
-      modal.close();
-    };
-    document.getElementById('btnSaveKickId').onclick = () => {
-      const slug = document.getElementById('cfgKickSlug').value.trim().toLowerCase();
-      const id = document.getElementById('cfgKickChatId').value.trim();
-      if (slug && id) this.h.onSaveManualKickId(slug, id);
+      modal.classList.add('hidden');
+      this.flashAlert('info', 'Preferencias de notificaciones guardadas');
     };
   }
 
   setMode(mode) {
     store.mode = mode;
-    document.body.classList.toggle('mode-irl', mode === 'irl');
-    document.body.classList.toggle('mode-studio', mode === 'studio');
+    document.body.classList.toggle('irl-mode', mode === 'irl');
     document.getElementById('btnModeStudio').classList.toggle('active', mode === 'studio');
     document.getElementById('btnModeIrl').classList.toggle('active', mode === 'irl');
   }
 
-  populateSettingsModal() {
-    document.getElementById('cfgWorkerUrl').value = store.config.workerUrl || '';
-    document.getElementById('cfgYtApiKey').value = store.config.ytApiKey || '';
-    document.getElementById('cfgVoiceAlerts').checked = store.config.voiceAlerts !== false;
-    document.getElementById('cfgNtfyTopic').value = store.config.ntfyTopic || '';
-    document.getElementById('cfgTgToken').value = store.config.tgToken || '';
-    document.getElementById('cfgTgChatId').value = store.config.tgChatId || '';
-    document.getElementById('cfgTwitchToken').value = store.config.twitchToken || '';
-    this.updateQuotaUi(getYtQuota());
-  }
-
-  updateQuotaUi(quota) {
-    const pct = Math.min(100, Math.round((quota.used / 10000) * 100));
-    const el = document.getElementById('ytQuotaDisplay');
-    el.textContent = `Cuota estimada hoy: ${quota.used.toLocaleString()} / 10,000 unidades (${pct}%)${pct >= 80 ? ' ⚠️ ALERTA 80%' : ''}`;
-    el.style.color = pct >= 80 ? '#fca5a5' : '';
-  }
-
-  flashAlert(severity, text) {
-    const overlay = document.getElementById('flashOverlay');
-    const live = document.getElementById('ariaLive');
-    live.textContent = text;
-    overlay.className = `flash-overlay ${severity === 'critical' ? 'active-red' : 'active-amber'}`;
-    setTimeout(() => { overlay.className = 'flash-overlay'; }, 450);
+  flashAlert(sev, msg) {
+    if (store.config.criticalOnly && sev === 'warning') return;
+    const toast = document.getElementById('alertToast');
+    if (!toast) return;
+    toast.textContent = msg;
+    toast.className = `alert-toast ${sev === 'critical' ? 'crit' : sev === 'warning' ? 'warn' : 'info'}`;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => toast.classList.add('hidden'), 5000);
   }
 
   renderAll() {
-    // 1. Badge global honesto
-    const globalSt = computeGlobalStatus();
-    const meta = STATUS_META[globalSt];
-    const gBadge = document.getElementById('globalStatusBadge');
-    gBadge.className = `badge ${meta.cls}`;
-    gBadge.textContent = meta.text;
+    const sources = [...store.sources.values()];
+    const chipsEl = document.getElementById('activeChips');
+    const listEl = document.getElementById('platformList');
+    const audioSel = document.getElementById('audioMasterSelect');
 
-    // 2. Viewers totales (solo si hay al menos un valor numérico real)
-    let sumViewers = 0;
+    // Estado global y viewers totales
+    let totalViewers = 0;
     let hasViewers = false;
-    for (const s of store.sources.values()) {
+    let hasError = false;
+    let hasOk = false;
+
+    for (const s of sources) {
       if (typeof s.viewers === 'number') {
-        sumViewers += s.viewers;
+        totalViewers += s.viewers;
         hasViewers = true;
       }
+      if (s.status === STATUS.ERROR) hasError = true;
+      if (s.status === STATUS.OK) hasOk = true;
     }
-    document.getElementById('totalViewers').textContent = hasViewers ? sumViewers.toLocaleString('es-ES') : '—';
 
-    // 3. Chips activos y selector de audio maestro
-    const chipsRow = document.getElementById('activeChips');
-    const audioSel = document.getElementById('audioMasterSelect');
-    const prevSel = audioSel.value;
-    chipsRow.innerHTML = '';
+    document.getElementById('totalViewers').textContent = hasViewers ? totalViewers.toLocaleString('es-ES') : '—';
+    const globalBadge = document.getElementById('globalStatusBadge');
+    if (sources.length === 0) {
+      globalBadge.textContent = 'EN ESPERA';
+      globalBadge.className = 'badge badge-neutral';
+    } else if (hasError) {
+      globalBadge.textContent = 'ERROR';
+      globalBadge.className = 'badge badge-crit';
+    } else if (hasOk) {
+      globalBadge.textContent = 'OK';
+      globalBadge.className = 'badge badge-ok';
+    } else {
+      globalBadge.textContent = 'CONECTANDO';
+      globalBadge.className = 'badge badge-warn';
+    }
+
+    // Chips superiores
+    chipsEl.innerHTML = sources.map((s) => `
+      <span class="chip">
+        ${escapeHtml(s.platform.toUpperCase())}: ${escapeHtml(s.displayName || s.slug)}
+        <button type="button" data-remove="${escapeHtml(s.id)}">✕</button>
+      </span>
+    `).join('');
+    chipsEl.querySelectorAll('[data-remove]').forEach((btn) => {
+      btn.onclick = () => this.h.onRemoveSource(btn.dataset.remove);
+    });
+
+    // Selector de audio
+    const prevVal = audioSel.value;
     audioSel.innerHTML = '<option value="auto">Automática (primer stream activo)</option>';
-
-    let hasTwitch = false;
-    for (const src of store.sources.values()) {
-      if (src.platform === 'twitch') hasTwitch = true;
-      const chip = document.createElement('span');
-      chip.className = 'source-chip';
-      chip.innerHTML = `<span>${src.platform.toUpperCase()}: ${this.escape(src.displayName || src.slug)}</span>`;
-      const btnDel = document.createElement('button');
-      btnDel.textContent = '✕';
-      btnDel.title = 'Desconectar';
-      btnDel.onclick = () => this.h.onRemoveSource(src.id);
-      chip.appendChild(btnDel);
-      chipsRow.appendChild(chip);
-
-      if (src.platform !== 'youtube') {
-        const opt = document.createElement('option');
-        opt.value = src.id;
-        opt.textContent = `${src.platform.toUpperCase()} — ${src.displayName || src.slug}`;
-        audioSel.appendChild(opt);
-      }
+    for (const s of sources) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = `${s.platform.toUpperCase()}: ${s.displayName || s.slug}`;
+      audioSel.appendChild(opt);
     }
-    if (prevSel) audioSel.value = prevSel;
-    document.getElementById('btnTwitchClip').classList.toggle('hidden', !(hasTwitch && store.config.twitchToken));
+    if ([...audioSel.options].some((o) => o.value === prevVal)) {
+      audioSel.value = prevVal;
+    }
 
-    // 4. Tarjetas por plataforma
-    const grid = document.getElementById('sourcesGrid');
-    if (store.sources.size === 0) {
-      grid.innerHTML = '<div class="empty-state">Pega un enlace arriba o activa el Modo Demo para empezar.</div>';
+    // Tarjetas por plataforma
+    if (sources.length === 0) {
+      listEl.innerHTML = '<p class="empty-msg">Pega arriba un enlace de Twitch, Kick o YouTube para comenzar.</p>';
     } else {
-      grid.innerHTML = '';
-      for (const src of store.sources.values()) {
-        const stMeta = STATUS_META[src.status] || STATUS_META[STATUS.SIN_DATOS];
-        const light = src.videoMetrics?.light || (src.status === STATUS.OK ? 'green' : src.status === STATUS.ERROR ? 'red' : 'gray');
-        const uptime = src.startedAt ? this.formatDuration(Date.now() - src.startedAt) : '—';
-
-        const card = document.createElement('div');
-        card.className = `source-card light-${light}`;
-        card.innerHTML = `
-          <div class="sc-top">
-            <span class="plat-tag plat-${src.platform}">${src.platform}</span>
-            <strong>${this.escape(src.displayName || src.slug)}</strong>
-            <span class="badge ${stMeta.cls}">${stMeta.text}</span>
-          </div>
-          <div class="sc-title">${this.escape(src.title || 'Sin título cargado')}</div>
-          <div class="sc-stats">
-            <div><span>Viewers</span><strong>${typeof src.viewers === 'number' ? src.viewers.toLocaleString() : '—'}</strong></div>
-            <div><span>Tiempo</span><strong>${uptime}</strong></div>
-            <div><span>Red / FPS</span><strong>${src.videoMetrics?.fps != null ? src.videoMetrics.fps + ' fps' : '—'}</strong></div>
+      listEl.innerHTML = sources.map((s) => {
+        const badgeCls = s.status === STATUS.OK ? 'badge-ok' : s.status === STATUS.ERROR ? 'badge-crit' : 'badge-warn';
+        const fpsText = s.videoMetrics?.fps ? `${s.videoMetrics.fps} fps` : '—';
+        const viewersText = typeof s.viewers === 'number' ? s.viewers.toLocaleString('es-ES') : '—';
+        return `
+          <div class="platform-card">
+            <div class="platform-top">
+              <span class="plat-tag ${escapeHtml(s.platform)}">${escapeHtml(s.platform.toUpperCase())}</span>
+              <strong>${escapeHtml(s.displayName || s.slug)}</strong>
+              <span class="badge ${badgeCls}">${escapeHtml(s.status)}</span>
+            </div>
+            <div class="platform-title">${escapeHtml(s.title || 'Conectando con el directo...')}</div>
+            <div class="platform-stats">
+              <div><span>Viewers</span><strong>${viewersText}</strong></div>
+              <div><span>Tiempo</span><strong>${formatDuration(s.startedAt)}</strong></div>
+              <div><span>Red / FPS</span><strong>${fpsText}</strong></div>
+            </div>
+            ${s.errorCause ? `<div class="platform-error">${escapeHtml(s.errorCause)}</div>` : ''}
           </div>
         `;
-
-        if (src.status === STATUS.ERROR && src.errorCause) {
-          const errRow = document.createElement('div');
-          errRow.className = 'sc-error';
-          errRow.innerHTML = `<span>${this.escape(src.errorCause)}</span>`;
-          const retryBtn = document.createElement('button');
-          retryBtn.className = 'btn-secondary btn-xs';
-          retryBtn.textContent = 'Reintentar';
-          retryBtn.onclick = () => this.h.onRetrySource(src.id);
-          errRow.appendChild(retryBtn);
-          card.appendChild(errRow);
-        }
-
-        if (src.needsManualKickId) {
-          const planB = document.createElement('div');
-          planB.className = 'sc-error';
-          planB.innerHTML = `<input type="number" placeholder="ID chat Kick" style="width:110px;padding:3px 6px;border-radius:4px;background:#090d16;color:#fff;border:1px solid #374151;" />`;
-          const btnSave = document.createElement('button');
-          btnSave.className = 'btn-primary btn-xs';
-          btnSave.textContent = 'Conectar ID';
-          btnSave.onclick = () => {
-            const val = planB.querySelector('input').value;
-            this.h.onSaveManualKickId(src.slug, val);
-          };
-          planB.appendChild(btnSave);
-          card.appendChild(planB);
-        }
-
-        if (src.platform === 'youtube' && src.ytNoApiKey) {
-          const note = document.createElement('div');
-          note.className = 'hint-latency';
-          note.textContent = 'Aviso: sin API Key de YouTube, el Radar no incluye este chat.';
-          card.appendChild(note);
-        }
-
-        grid.appendChild(card);
-      }
+      }).join('');
     }
 
-    // 5. Panel de Diagnóstico
-    const diagList = document.getElementById('diagnosticsTable');
-    if (store.diagnostics.size === 0) {
-      diagList.innerHTML = '<div class="empty-state">Ningún conector inicializado todavía.</div>';
-    } else {
-      diagList.innerHTML = '';
-      for (const d of store.diagnostics.values()) {
-        const dm = STATUS_META[d.status] || STATUS_META[STATUS.SIN_DATOS];
-        const row = document.createElement('div');
-        row.className = 'diag-row';
-        row.innerHTML = `
+    this.renderDiagnostics();
+  }
+
+  renderDiagnostics() {
+    const box = document.getElementById('diagnosticsList');
+    if (!box) return;
+    const entries = [...store.diagnostics.values()];
+    if (entries.length === 0) {
+      box.innerHTML = '<p class="empty-msg">Sin conexiones activas.</p>';
+      return;
+    }
+    box.innerHTML = entries.map((d, idx) => {
+      const cls = d.status === STATUS.OK ? 'badge-ok' : d.status === STATUS.ERROR ? 'badge-crit' : 'badge-warn';
+      const msg = d.errorCause || d.lastResponse || '';
+      return `
+        <div class="diag-row">
           <div>
-            <strong>${this.escape(d.name)}</strong>
-            <div class="hint-latency">${this.escape(d.errorCause || d.lastResponse)} (${d.updatedAt})</div>
+            <strong>${escapeHtml(d.name)}</strong>
+            <div class="muted">${escapeHtml(msg)} (${escapeHtml(d.updatedAt || '')})</div>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span class="badge ${dm.cls}">${dm.text}</span>
+          <div class="diag-actions">
+            <span class="badge ${cls}">${escapeHtml(d.status)}</span>
+            ${d.retryFn ? `<button class="btn-ghost btn-xs" type="button" data-diag-retry="${idx}">Reintentar</button>` : ''}
           </div>
-        `;
-        if (d.retryFn) {
-          const btn = document.createElement('button');
-          btn.className = 'btn-secondary btn-xs';
-          btn.textContent = 'Reintentar';
-          btn.onclick = d.retryFn;
-          row.lastElementChild.appendChild(btn);
-        }
-        diagList.appendChild(row);
-      }
-    }
+        </div>
+      `;
+    }).join('');
+    box.querySelectorAll('[data-diag-retry]').forEach((btn) => {
+      const item = entries[Number(btn.dataset.diagRetry)];
+      if (item?.retryFn) btn.onclick = () => item.retryFn();
+    });
   }
 
   renderAudioMetrics(m) {
     const badge = document.getElementById('audioStateBadge');
-    const stMeta = STATUS_META[m.status] || STATUS_META[STATUS.SIN_DATOS];
-    badge.className = `badge ${stMeta.cls}`;
-    badge.textContent = m.note || stMeta.text;
-
-    if (typeof m.rmsDb !== 'number') return;
-
-    document.getElementById('rmsValue').textContent = `${m.rmsDb.toFixed(1)} dBFS`;
-    document.getElementById('peakValue').textContent = `${m.peakDb.toFixed(1)} dBFS`;
-    document.getElementById('noiseFloorValue').textContent = `${m.noiseFloorDb.toFixed(1)} dBFS`;
-
-    const pct = Math.max(0, Math.min(100, ((m.rmsDb + 60) / 60) * 100));
-    const peakPct = Math.max(0, Math.min(100, ((m.peakDb + 60) / 60) * 100));
-    document.getElementById('dbBarFill').style.width = `${pct}%`;
-    document.getElementById('dbPeakMarker').style.left = `${peakPct}%`;
-
-    this.setCheck('chkMute', m.muted ? 'err' : 'ok', m.muted ? 'MUTEADO' : 'Con audio');
-    this.setCheck('chkLevel', m.lowVoice ? 'warn' : 'ok', m.lowVoice ? 'Muy bajo' : 'Óptimo');
-    this.setCheck('chkClip', m.clipping ? 'err' : 'ok', m.clipping ? 'SATURA' : 'Limpio');
-    this.setCheck('chkNoise', m.noisy ? 'warn' : 'ok', m.noisy ? 'Ruido alto' : 'Sin ruido');
-  }
-
-  setCheck(id, state, label) {
-    const el = document.getElementById(id);
-    el.className = `check-box ${state}`;
-    el.querySelector('strong').textContent = label;
-  }
-
-  renderVideoSummary(metrics, hypeScore) {
-    document.getElementById('hypeScore').textContent = `${hypeScore}/100`;
-    if (!metrics) return;
-    document.getElementById('vidFreezeState').textContent =
-      metrics.blackScreen ? 'PANTALLA NEGRA' : metrics.freeze ? 'CONGELADA' : 'Fluida OK';
-    document.getElementById('vidFpsState').textContent =
-      metrics.fps != null ? `${metrics.fps} fps (${metrics.droppedFrames} drop)` : '—';
-    document.getElementById('vidNetState').textContent =
-      metrics.bitrateKbps != null ? `${metrics.bitrateKbps} kbps · ${metrics.latencySec ?? '—'}s` : '—';
-    document.getElementById('adOverlay').classList.toggle('hidden', !metrics.adBreak);
-  }
-
-  renderMarkers() {
-    document.getElementById('markersCount').textContent = String(store.markers.length);
-    const list = document.getElementById('markersList');
-    list.innerHTML = '';
-    for (const mk of store.markers.slice(-6)) {
-      const span = document.createElement('span');
-      span.className = 'marker-tag';
-      span.textContent = `${mk.streamTime} · ${mk.label}`;
-      list.appendChild(span);
-    }
-  }
-
-  enqueueChatMessage(msg) {
-    store.messages.push(msg);
-    if (store.messages.length > 200) store.messages.shift();
-    this.pendingMessages.push(msg);
-  }
-
-  startRenderLoops() {
-    // Render de chat por lotes con rAF (o throttled a 4 fps en Modo Ahorro)
-    let lastFlush = 0;
-    const tick = (now) => {
-      const minInterval = store.ecoMode ? 250 : 50;
-      if (this.pendingMessages.length > 0 && now - lastFlush >= minInterval) {
-        this.flushChatBatch();
-        lastFlush = now;
-      }
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-
-    // Rotación del Radar cada 4 s (progreso cada 250 ms)
-    setInterval(() => {
-      if (!this.radarItems.length) {
-        document.getElementById('radarProgressFill').style.width = '0%';
-        return;
-      }
-      this.radarTick += 250;
-      const pct = Math.min(100, (this.radarTick / 4000) * 100);
-      document.getElementById('radarProgressFill').style.width = `${pct}%`;
-      if (this.radarTick >= 4000) {
-        this.radarTick = 0;
-        this.stepRadar(1);
-      }
-    }, 250);
-  }
-
-  flushChatBatch() {
-    const feed = document.getElementById('chatFeed');
-    if (feed.querySelector('.empty-state')) feed.innerHTML = '';
-
-    const frag = document.createDocumentFragment();
-    const batch = this.pendingMessages.splice(0, 40);
-
-    for (const m of batch) {
-      const div = document.createElement('div');
-      div.className = 'chat-msg';
-      const platShort = m.platform === 'twitch' ? 'TW' : m.platform === 'kick' ? 'KC' : 'YT';
-      div.innerHTML = `<span class="plat-tag plat-${m.platform}">${platShort}</span> <span class="msg-user" style="color:${this.escape(m.color)}">${this.escape(m.username)}:</span><span>${this.renderEmoteText(m.text, m.emotes)}</span>`;
-      frag.appendChild(div);
-    }
-
-    feed.appendChild(frag);
-    while (feed.children.length > 150) {
-      feed.removeChild(feed.firstChild);
-    }
-    if (this.autoScroll) {
-      feed.scrollTop = feed.scrollHeight;
-    }
-  }
-
-  renderEmoteText(text, emotes) {
-    if (!emotes || !emotes.length) return this.escape(text);
-    const chars = [...text];
-    let out = '';
-    let cursor = 0;
-    for (const em of emotes) {
-      if (em.start >= cursor && em.end < chars.length) {
-        out += this.escape(chars.slice(cursor, em.start).join(''));
-        out += `<img class="emote" src="${this.escape(em.url)}" alt="" loading="lazy" />`;
-        cursor = em.end + 1;
-      }
-    }
-    out += this.escape(chars.slice(cursor).join(''));
-    return out;
-  }
-
-  updateRadar(items, stats) {
-    this.radarItems = items;
-    document.getElementById('chatRateBadge').textContent = `${stats.msgsPerMin} msg/min`;
-    document.getElementById('chatUniqueBadge').textContent = `${stats.activeUsers} únicos`;
-
-    if (this.radarIdx >= items.length) this.radarIdx = 0;
-    this.renderCurrentRadarCard();
-  }
-
-  stepRadar(delta) {
-    if (!this.radarItems.length) return;
-    this.radarTick = 0;
-    this.radarIdx = (this.radarIdx + delta + this.radarItems.length) % this.radarItems.length;
-    this.renderCurrentRadarCard();
-  }
-
-  renderCurrentRadarCard() {
-    const box = document.getElementById('radarActiveCard');
-    const counter = document.getElementById('radarCounter');
-
-    if (!this.radarItems.length) {
-      counter.textContent = '0/0';
-      box.className = 'radar-content empty';
-      box.textContent = 'Esperando mensajes repetidos (votos "1", canciones, preguntas)...';
+    if (!m || m.status === STATUS.SIN_DATOS) {
+      badge.textContent = m?.note || 'SIN DATOS — —';
+      badge.className = 'badge badge-neutral';
+      document.getElementById('audioRms').textContent = '— dBFS';
+      document.getElementById('audioPeak').textContent = '— dBFS';
+      document.getElementById('audioFloor').textContent = '— dBFS';
+      document.getElementById('audioMeterFill').style.width = '0%';
+      document.getElementById('pillMute').textContent = '—';
+      document.getElementById('pillVoice').textContent = '—';
+      document.getElementById('pillClip').textContent = '—';
+      document.getElementById('pillNoise').textContent = '—';
       return;
     }
 
-    const item = this.radarItems[this.radarIdx];
-    counter.textContent = `${this.radarIdx + 1}/${this.radarItems.length}`;
-    box.className = 'radar-content';
-    box.innerHTML = `
-      <div>
-        <span class="radar-tag">${item.category}</span>
-        <strong>${item.usersCount}x</strong> ${this.escape(item.text)} <span>${item.trend}</span>
-      </div>
-      <div class="radar-actions">
-        <button class="btn-secondary btn-xs" data-act="pin">${item.pinned ? 'Soltar' : 'Fijar'}</button>
-        <button class="btn-secondary btn-xs" data-act="hide">Ocultar</button>
+    const ok = m.status === STATUS.OK;
+    badge.textContent = ok ? 'OK' : m.status;
+    badge.className = `badge ${ok ? 'badge-ok' : 'badge-warn'}`;
+
+    document.getElementById('audioRms').textContent = typeof m.rmsDb === 'number' ? `${m.rmsDb.toFixed(1)} dBFS` : '— dBFS';
+    document.getElementById('audioPeak').textContent = typeof m.peakDb === 'number' ? `${m.peakDb.toFixed(1)} dBFS` : '— dBFS';
+    document.getElementById('audioFloor').textContent = typeof m.noiseFloorDb === 'number' ? `${m.noiseFloorDb.toFixed(1)} dBFS` : '— dBFS';
+
+    const pct = typeof m.rmsDb === 'number' ? Math.max(0, Math.min(100, ((m.rmsDb + 60) / 60) * 100)) : 0;
+    document.getElementById('audioMeterFill').style.width = `${pct}%`;
+
+    document.getElementById('pillMute').textContent = m.muted ? 'Silencio' : 'Con audio';
+    document.getElementById('pillVoice').textContent = m.voiceLabel || 'Óptimo';
+    document.getElementById('pillClip').textContent = m.clipping ? 'Saturado' : 'Limpio';
+    document.getElementById('pillNoise').textContent = m.noisy ? 'Ruido alto' : 'Sin ruido';
+  }
+
+  renderVideoSummary(metrics, hypeScore) {
+    document.getElementById('videoImageState').textContent = metrics?.freeze
+      ? 'Congelada'
+      : metrics?.blackScreen
+        ? 'Pantalla negra'
+        : 'Fluida OK';
+    document.getElementById('videoFpsState').textContent = metrics?.fps
+      ? `${metrics.fps} fps (${metrics.droppedFrames || 0} drop)`
+      : '—';
+    document.getElementById('videoBitrateState').textContent = metrics?.bitrateKbps
+      ? `${metrics.bitrateKbps} kbps · ${metrics.latencySec ?? '—'}s`
+      : '—';
+    document.getElementById('videoHypeState').textContent = typeof hypeScore === 'number' ? `${hypeScore}/100` : '—';
+  }
+
+  enqueueChatMessage(msg) {
+    this.chatQueue.push(msg);
+  }
+
+  flushChatQueue() {
+    if (!this.chatQueue.length) return;
+    const feed = document.getElementById('chatFeed');
+    if (feed.querySelector('.empty-msg')) feed.innerHTML = '';
+
+    const frag = document.createDocumentFragment();
+    for (const msg of this.chatQueue.splice(0, 30)) {
+      const row = document.createElement('div');
+      row.className = 'chat-line';
+      const tag = msg.platform === 'twitch' ? 'TW' : msg.platform === 'kick' ? 'KC' : 'YT';
+      row.innerHTML = `<span class="plat-mini ${tag.toLowerCase()}">${tag}</span><strong style="color:${escapeHtml(msg.color || '#93c5fd')}">${escapeHtml(msg.username)}:</strong> <span>${escapeHtml(msg.text)}</span>`;
+      frag.appendChild(row);
+    }
+    feed.appendChild(frag);
+    while (feed.children.length > 140) {
+      feed.removeChild(feed.firstChild);
+    }
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  updateRadar(items, stats) {
+    document.getElementById('chatRate').textContent = `${stats.msgsPerMin ?? 0} msg/min`;
+    document.getElementById('chatUnique').textContent = `${stats.activeUsers ?? 0} únicos`;
+    this.radarItems = Array.isArray(items) ? items : [];
+    if (this.radarIndex >= this.radarItems.length) this.radarIndex = 0;
+    this.renderRadarCard();
+  }
+
+  renderRadarCard() {
+    const counter = document.getElementById('radarCounter');
+    const content = document.getElementById('radarContent');
+    if (!this.radarItems.length) {
+      counter.textContent = '0/0';
+      content.innerHTML = 'Esperando mensajes repetidos (votos "1", canciones, preguntas)...';
+      return;
+    }
+    const item = this.radarItems[this.radarIndex];
+    counter.textContent = `${this.radarIndex + 1}/${this.radarItems.length}`;
+    content.innerHTML = `
+      <div class="radar-item-row">
+        <div>
+          <span class="badge badge-ok">${escapeHtml(item.category || 'TEMA')}</span>
+          <strong>${item.count}x ${escapeHtml(item.label)}</strong>
+        </div>
+        <div>
+          <button class="btn-ghost btn-xs" type="button" id="btnPinRadar">Fijar</button>
+          <button class="btn-ghost btn-xs" type="button" id="btnHideRadar">Ocultar</button>
+        </div>
       </div>
     `;
-    box.querySelector('[data-act="pin"]').onclick = () => this.h.onRadarPin(item.key);
-    box.querySelector('[data-act="hide"]').onclick = () => this.h.onRadarHide(item.key);
+    document.getElementById('btnPinRadar').onclick = () => this.h.onRadarPin(item.key);
+    document.getElementById('btnHideRadar').onclick = () => this.h.onRadarHide(item.key);
   }
 
-  formatDuration(ms) {
-    const totalSec = Math.max(0, Math.floor(ms / 1000));
-    const h = Math.floor(totalSec / 3600);
-    const m = Math.floor((totalSec % 3600) / 60);
-    return `${h}h ${m}m`;
+  renderMarkers() {
+    const countEl = document.getElementById('markersCount');
+    const listEl = document.getElementById('markersList');
+    if (countEl) countEl.textContent = String(store.markers.length);
+    if (!listEl) return;
+    listEl.innerHTML = store.markers.slice(-8).reverse().map((m) => `
+      <div class="marker-row">
+        <span>🚩 <strong>${escapeHtml(m.streamTime)}</strong> — ${escapeHtml(m.label)}</span>
+      </div>
+    `).join('');
   }
 
-  escape(str) {
-    return String(str ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+  updateQuotaUi() {
+    // La cuota se gestiona en el servidor Cloudflare Worker
   }
 }
