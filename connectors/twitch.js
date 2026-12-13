@@ -1,24 +1,30 @@
 import { STATUS, store, setDiagnostic } from '../state.js';
 
-const TWITCH_GQL_URL = 'https://gql.twitch.tv/gql';
 const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+const TWITCH_IRC_WS = 'wss://irc-ws.chat.twitch.tv:443';
 
-const ADAPTER_FLAGS = {
-  enableDirectGql: true,
-  enableDirectHls: true
-};
+function randomDeviceId() {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let id = '';
+  for (let i = 0; i < 32; i++) {
+    id += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return id;
+}
 
 export class TwitchConnector {
   constructor(source, callbacks) {
     this.source = source;
     this.cb = callbacks;
     this.ws = null;
-    this.metaTimer = null;
+    this.pollTimer = null;
     this.reconnectTimer = null;
-    this.connectTimeout = null;
+    this.pingTimer = null;
     this.backoffMs = 1000;
     this.closed = false;
+    this.apiOk = false;
     this.broadcasterId = null;
+    this.deviceId = randomDeviceId();
   }
 
   async start() {
@@ -26,341 +32,325 @@ export class TwitchConnector {
     this.source.status = STATUS.CONECTANDO;
     this.cb.onStateChange();
 
-    this.connectChat();
-    await this.fetchMetadata();
-    await this.resolvePlayback();
+    await this.resolveStream();
+    this.connectIrc();
 
-    this.metaTimer = setInterval(() => {
-      if (!this.closed) this.fetchMetadata();
+    this.pollTimer = setInterval(() => {
+      if (!this.closed) this.resolveStream(true);
     }, 30000);
   }
 
   stop() {
     this.closed = true;
-    clearInterval(this.metaTimer);
+    clearInterval(this.pollTimer);
     clearTimeout(this.reconnectTimer);
-    clearTimeout(this.connectTimeout);
+    clearInterval(this.pingTimer);
     if (this.ws) {
       try { this.ws.close(); } catch { /* ignore */ }
       this.ws = null;
     }
   }
 
-  connectChat() {
-    if (this.closed) return;
+  async resolveStream(isPoll = false) {
     const slug = this.source.slug;
-    const diagKey = `${this.source.id}:chat`;
+    const apiDiagKey = `${this.source.id}:api`;
 
-    setDiagnostic(diagKey, {
-      name: `Twitch Chat (${slug})`,
-      status: STATUS.CONECTANDO,
-      lastResponse: 'Abriendo WebSocket IRC...',
-      retryFn: () => this.connectChat()
-    });
+    try {
+      const gqlBody = [
+        {
+          operationName: 'StreamMetadata',
+          variables: { channelLogin: slug },
+          query: 'query StreamMetadata($channelLogin: String!) { user(login: $channelLogin) { id displayName broadcastSettings { title } stream { id title viewersCount createdAt } } }'
+        }
+      ];
 
-    clearTimeout(this.connectTimeout);
-    this.connectTimeout = setTimeout(() => {
-      if (this.source.chatStatus !== STATUS.OK) {
-        this.source.chatStatus = STATUS.ERROR;
-        this.source.errorCause = 'Timeout 12s conectando al chat de Twitch';
-        setDiagnostic(diagKey, {
-          name: `Twitch Chat (${slug})`,
+      const res = await fetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        headers: {
+          'Client-ID': TWITCH_CLIENT_ID,
+          'Device-ID': this.deviceId,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(gqlBody),
+        signal: AbortSignal.timeout(10000)
+      });
+
+      if (!res.ok) throw new Error(`Twitch GQL HTTP ${res.status}`);
+      const json = await res.json();
+      const user = json?.[0]?.data?.user;
+
+      if (!user) {
+        this.source.status = STATUS.ERROR;
+        this.source.errorCause = 'Canal de Twitch no encontrado';
+        setDiagnostic(apiDiagKey, {
+          name: `Twitch API (${slug})`,
           status: STATUS.ERROR,
-          errorCause: 'Timeout de 12 s sin respuesta de irc-ws.chat.twitch.tv',
-          retryFn: () => this.connectChat()
+          errorCause: 'Canal inexistente',
+          retryFn: () => this.resolveStream()
         });
         this.cb.onStateChange();
-      }
-    }, 12000);
-
-    try {
-      this.ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
-    } catch (err) {
-      this.handleChatError(`Error creando WebSocket: ${err.message}`);
-      return;
-    }
-
-    this.ws.onopen = () => {
-      const nick = `justinfan${Math.floor(10000 + Math.random() * 89999)}`;
-      this.ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
-      this.ws.send('PASS SCHMOOPIIE');
-      this.ws.send(`NICK ${nick}`);
-      this.ws.send(`JOIN #${slug}`);
-    };
-
-    this.ws.onmessage = (event) => {
-      const lines = String(event.data).split('\r\n');
-      for (const line of lines) {
-        if (!line) continue;
-        if (line.startsWith('PING')) {
-          this.ws.send('PONG :tmi.twitch.tv');
-          continue;
-        }
-        if (line.includes(' 366 ') || line.includes('JOIN #')) {
-          clearTimeout(this.connectTimeout);
-          this.backoffMs = 1000;
-          this.source.chatStatus = STATUS.OK;
-          if (this.source.status === STATUS.CONECTANDO) {
-            this.source.status = STATUS.OK;
-          }
-          setDiagnostic(diagKey, {
-            name: `Twitch Chat (${slug})`,
-            status: STATUS.OK,
-            lastResponse: `Conectado a #${slug}`,
-            retryFn: () => this.connectChat()
-          });
-          this.cb.onStateChange();
-        }
-        if (line.includes(' PRIVMSG ')) {
-          const parsed = this.parseIrcMessage(line);
-          if (parsed) this.cb.onChatMessage(parsed);
-        }
-      }
-    };
-
-    this.ws.onerror = () => {
-      this.handleChatError('Error de red en WebSocket IRC de Twitch');
-    };
-
-    this.ws.onclose = () => {
-      if (this.closed) return;
-      this.scheduleReconnect();
-    };
-  }
-
-  handleChatError(cause) {
-    clearTimeout(this.connectTimeout);
-    this.source.chatStatus = STATUS.ERROR;
-    this.source.errorCause = cause;
-    setDiagnostic(`${this.source.id}:chat`, {
-      name: `Twitch Chat (${this.source.slug})`,
-      status: STATUS.ERROR,
-      errorCause: cause,
-      retryFn: () => this.connectChat()
-    });
-    this.cb.onStateChange();
-  }
-
-  scheduleReconnect() {
-    clearTimeout(this.reconnectTimer);
-    const delay = this.backoffMs;
-    this.backoffMs = Math.min(this.backoffMs * 2, 30000);
-    this.reconnectTimer = setTimeout(() => this.connectChat(), delay);
-  }
-
-  parseIrcMessage(raw) {
-    let tagsPart = '';
-    let rest = raw;
-    if (raw.startsWith('@')) {
-      const sp = raw.indexOf(' ');
-      tagsPart = raw.slice(1, sp);
-      rest = raw.slice(sp + 1);
-    }
-
-    const tags = {};
-    if (tagsPart) {
-      for (const kv of tagsPart.split(';')) {
-        const eq = kv.indexOf('=');
-        if (eq > -1) tags[kv.slice(0, eq)] = kv.slice(eq + 1);
-      }
-    }
-
-    const privIdx = rest.indexOf(' PRIVMSG ');
-    if (privIdx === -1) return null;
-    const msgIdx = rest.indexOf(' :', privIdx);
-    if (msgIdx === -1) return null;
-
-    const prefix = rest.slice(1, privIdx);
-    const login = prefix.split('!')[0] || 'anon';
-    const displayName = tags['display-name'] || login;
-    const color = tags['color'] || '#a78bfa';
-    const text = rest.slice(msgIdx + 2);
-    const emotes = this.parseTwitchEmotes(tags['emotes'] || '');
-
-    return {
-      id: tags['id'] || `${Date.now()}-${Math.random()}`,
-      sourceId: this.source.id,
-      platform: 'twitch',
-      userId: `tw:${login.toLowerCase()}`,
-      username: displayName,
-      color,
-      text,
-      emotes,
-      timestamp: Date.now()
-    };
-  }
-
-  parseTwitchEmotes(emoteTag) {
-    if (!emoteTag) return [];
-    const list = [];
-    for (const group of emoteTag.split('/')) {
-      const [emoteId, ranges] = group.split(':');
-      if (!emoteId || !ranges) continue;
-      for (const range of ranges.split(',')) {
-        const [start, end] = range.split('-').map(Number);
-        if (!Number.isNaN(start) && !Number.isNaN(end)) {
-          list.push({
-            start,
-            end,
-            url: `https://static-cdn.jtvnw.net/emoticons/v2/${emoteId}/default/dark/1.0`
-          });
-        }
-      }
-    }
-    return list.sort((a, b) => a.start - b.start);
-  }
-
-  async fetchMetadata() {
-    const slug = this.source.slug;
-    const diagKey = `${this.source.id}:meta`;
-    const query = {
-      query: `query($login:String!){user(login:$login){id displayName stream{id title viewersCount createdAt game{name}}}}`,
-      variables: { login: slug }
-    };
-
-    try {
-      let user = null;
-      if (ADAPTER_FLAGS.enableDirectGql) {
-        const res = await fetch(TWITCH_GQL_URL, {
-          method: 'POST',
-          headers: {
-            'Client-ID': TWITCH_CLIENT_ID,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify(query),
-          signal: AbortSignal.timeout(12000)
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
-        user = json?.data?.user;
+        return;
       }
 
-      if (!user && store.config.workerUrl) {
-        const wRes = await fetch(`${store.config.workerUrl.replace(/\/$/, '')}/twitch/meta?channel=${encodeURIComponent(slug)}`, {
-          signal: AbortSignal.timeout(12000)
-        });
-        if (wRes.ok) user = await wRes.json();
-      }
-
-      if (!user) throw new Error('Canal no encontrado en Twitch');
-
+      this.apiOk = true;
       this.broadcasterId = user.id;
       this.source.displayName = user.displayName || slug;
 
       if (user.stream) {
         this.source.live = true;
-        this.source.title = user.stream.title || 'En vivo en Twitch';
-        this.source.viewers = Number(user.stream.viewersCount);
-        this.source.startedAt = user.stream.createdAt ? Date.parse(user.stream.createdAt) : null;
+        this.source.title = user.stream.title || user.broadcastSettings?.title || 'En vivo en Twitch';
+        this.source.viewers = Number(user.stream.viewersCount) || 0;
+        this.source.startedAt = user.stream.createdAt ? Date.parse(user.stream.createdAt) : Date.now();
         this.source.status = STATUS.OK;
         this.source.errorCause = '';
+
+        setDiagnostic(apiDiagKey, {
+          name: `Twitch API (${slug})`,
+          status: STATUS.OK,
+          lastResponse: `EN VIVO (${this.source.viewers} viewers)`,
+          retryFn: () => this.resolveStream()
+        });
+
+        if (!isPoll || !this.source.playbackUrl) {
+          await this.fetchHlsUrl(slug);
+          this.cb.onPlaybackReady(this.source);
+        }
       } else {
         this.source.live = false;
-        this.source.title = 'Canal offline actualmente';
-        this.source.viewers = null;
-        this.source.status = this.source.chatStatus === STATUS.OK ? STATUS.OK : STATUS.SIN_DATOS;
-      }
+        this.source.viewers = 0;
+        this.source.title = user.broadcastSettings?.title || 'Canal offline';
+        this.source.status = STATUS.OK;
+        this.source.errorCause = '';
 
-      setDiagnostic(diagKey, {
-        name: `Twitch API (${slug})`,
-        status: STATUS.OK,
-        lastResponse: user.stream ? `EN VIVO (${this.source.viewers} viewers)` : 'Offline',
-        retryFn: () => this.fetchMetadata()
-      });
+        setDiagnostic(apiDiagKey, {
+          name: `Twitch API (${slug})`,
+          status: STATUS.OK,
+          lastResponse: 'Canal offline',
+          retryFn: () => this.resolveStream()
+        });
+      }
     } catch (err) {
-      setDiagnostic(diagKey, {
+      if (!this.apiOk) {
+        this.source.status = STATUS.ERROR;
+        this.source.errorCause = `Error Twitch API: ${err.message}`;
+      }
+      setDiagnostic(apiDiagKey, {
         name: `Twitch API (${slug})`,
         status: STATUS.ERROR,
-        errorCause: `Fallo metadatos Twitch: ${err.message}`,
-        retryFn: () => this.fetchMetadata()
+        errorCause: err.message,
+        retryFn: () => this.resolveStream()
       });
-      if (this.source.chatStatus !== STATUS.OK) {
-        this.source.status = STATUS.ERROR;
-        this.source.errorCause = err.message;
-      }
     }
 
     this.cb.onStateChange();
   }
 
-  async resolvePlayback() {
-    const slug = this.source.slug;
-    const diagKey = `${this.source.id}:hls`;
-    const gqlBody = {
-      operationName: 'PlaybackAccessToken_Template',
-      query: 'query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!) { streamPlaybackAccessToken(channelName: $login, params: {platform: "web", playerBackend: "mediaplayer", playerType: $playerType}) @include(if: $isLive) { value signature } }',
-      variables: {
-        isLive: true,
-        login: slug,
-        isVod: false,
-        vodID: '',
-        playerType: 'site'
-      }
-    };
+  async fetchHlsUrl(slug) {
+    const hlsDiagKey = `${this.source.id}:hls`;
+    let tokenData = null;
 
-    try {
-      let tokenData = null;
-
-      if (ADAPTER_FLAGS.enableDirectGql) {
-        const res = await fetch(TWITCH_GQL_URL, {
-          method: 'POST',
-          headers: {
-            'Client-ID': TWITCH_CLIENT_ID,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify(gqlBody),
-          signal: AbortSignal.timeout(12000)
+    // 1. Intentar vía Cloudflare Worker si está configurado
+    if (store.config.workerUrl) {
+      try {
+        const base = store.config.workerUrl.replace(/\/$/, '');
+        const res = await fetch(`${base}/twitch/hls?channel=${encodeURIComponent(slug)}`, {
+          signal: AbortSignal.timeout(8000)
         });
         if (res.ok) {
           const json = await res.json();
-          tokenData = json?.data?.streamPlaybackAccessToken;
-        }
-      }
-
-      if (!tokenData && store.config.workerUrl) {
-        const wRes = await fetch(`${store.config.workerUrl.replace(/\/$/, '')}/twitch/hls?channel=${encodeURIComponent(slug)}`, {
-          signal: AbortSignal.timeout(12000)
-        });
-        if (wRes.ok) {
-          const wJson = await wRes.json();
-          if (wJson.playbackUrl) {
-            this.source.playbackUrl = wJson.playbackUrl;
-            this.cb.onPlaybackReady(this.source);
-            return;
+          if (json?.tokenData?.value && json?.tokenData?.signature) {
+            tokenData = json.tokenData;
           }
-          tokenData = wJson.tokenData;
         }
-      }
+      } catch { /* fallback directo */ }
+    }
 
-      if (!tokenData?.value || !tokenData?.signature) {
-        throw new Error('No se obtuvo PlaybackAccessToken (canal offline o bloqueo CORS)');
-      }
+    // 2. Fallback directo a GQL con playerType: "embed" y Device-ID
+    if (!tokenData) {
+      try {
+        const res = await fetch('https://gql.twitch.tv/gql', {
+          method: 'POST',
+          headers: {
+            'Client-ID': TWITCH_CLIENT_ID,
+            'Device-ID': this.deviceId,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            operationName: 'PlaybackAccessToken_Template',
+            query: 'query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!) { streamPlaybackAccessToken(channelName: $login, params: {platform: "web", playerBackend: "mediaplayer", playerType: $playerType}) @include(if: $isLive) { value signature } }',
+            variables: { isLive: true, login: slug, isVod: false, vodID: '', playerType: 'embed' }
+          }),
+          signal: AbortSignal.timeout(8000)
+        });
+        if (res.ok) {
+          const json = await res.json();
+          const td = json?.data?.streamPlaybackAccessToken;
+          if (td?.value && td?.signature) tokenData = td;
+        }
+      } catch { /* fallback embed */ }
+    }
 
+    if (tokenData) {
+      const p = Math.floor(Math.random() * 999999);
       const params = new URLSearchParams({
         allow_source: 'true',
         allow_audio_only: 'true',
-        fast_bread: 'true',
-        p: String(Math.floor(Math.random() * 999999)),
-        player_backend: 'mediaplayer',
+        allow_spectre: 'true',
+        p: String(p),
+        player: 'twitchweb',
+        segment_preference: '4',
         sig: tokenData.signature,
         token: tokenData.value
       });
-
-      this.source.playbackUrl = `https://usher.ttvnw.net/api/channel/hls/${slug}.m3u8?${params.toString()}`;
-      setDiagnostic(diagKey, {
+      this.source.playbackUrl = `https://usher.ttvnw.net/api/channel/hls/${encodeURIComponent(slug)}.m3u8?${params.toString()}`;
+      setDiagnostic(hlsDiagKey, {
         name: `Twitch HLS (${slug})`,
         status: STATUS.OK,
-        lastResponse: 'Playlist HLS resuelta',
-        retryFn: () => this.resolvePlayback()
+        lastResponse: 'Stream HLS .m3u8 activo',
+        retryFn: () => this.resolveStream()
       });
-      this.cb.onPlaybackReady(this.source);
+    } else {
+      this.source.playbackUrl = null;
+      setDiagnostic(hlsDiagKey, {
+        name: `Twitch Video (${slug})`,
+        status: STATUS.OK,
+        lastResponse: 'Modo reproductor oficial Twitch embed',
+        retryFn: () => this.resolveStream()
+      });
+    }
+  }
+
+  connectIrc() {
+    if (this.closed) return;
+    if (this.ws) {
+      try { this.ws.close(); } catch { /* ignore */ }
+    }
+
+    const slug = this.source.slug;
+    const diagKey = `${this.source.id}:chat`;
+    this.source.chatStatus = STATUS.CONECTANDO;
+    this.cb.onStateChange();
+
+    try {
+      this.ws = new WebSocket(TWITCH_IRC_WS);
     } catch (err) {
+      this.source.chatStatus = STATUS.ERROR;
       setDiagnostic(diagKey, {
-        name: `Twitch HLS (${slug})`,
+        name: `Twitch Chat (${slug})`,
         status: STATUS.ERROR,
         errorCause: err.message,
-        retryFn: () => this.resolvePlayback()
+        retryFn: () => this.connectIrc()
       });
+      this.cb.onStateChange();
+      return;
+    }
+
+    this.ws.onopen = () => {
+      this.backoffMs = 1000;
+      const nick = `justinfan${Math.floor(10000 + Math.random() * 89999)}`;
+      this.ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+      this.ws.send('PASS SCHMOOPIIE');
+      this.ws.send(`NICK ${nick}`);
+      this.ws.send(`JOIN #${slug}`);
+
+      this.source.chatStatus = STATUS.OK;
+      if (this.apiOk) {
+        this.source.status = STATUS.OK;
+        this.source.errorCause = '';
+      }
+
+      setDiagnostic(diagKey, {
+        name: `Twitch Chat (${slug})`,
+        status: STATUS.OK,
+        lastResponse: `Conectado a #${slug}`,
+        retryFn: () => this.connectIrc()
+      });
+      this.cb.onStateChange();
+
+      clearInterval(this.pingTimer);
+      this.pingTimer = setInterval(() => {
+        if (this.ws?.readyState === WebSocket.OPEN) {
+          this.ws.send('PING :tmi.twitch.tv');
+        }
+      }, 60000);
+    };
+
+    this.ws.onmessage = (event) => {
+      const lines = String(event.data || '').split('\r\n');
+      for (const line of lines) {
+        if (!line) continue;
+        if (line.startsWith('PING')) {
+          this.ws.send(line.replace('PING', 'PONG'));
+          continue;
+        }
+        if (line.includes(' PRIVMSG ')) {
+          const msg = this.parseIrcPrivmsg(line);
+          if (msg) this.cb.onChatMessage(msg);
+        }
+      }
+    };
+
+    this.ws.onerror = () => {
+      this.source.chatStatus = STATUS.ERROR;
+      setDiagnostic(diagKey, {
+        name: `Twitch Chat (${slug})`,
+        status: STATUS.ERROR,
+        errorCause: 'Error de conexión IRC WebSocket',
+        retryFn: () => this.connectIrc()
+      });
+      this.cb.onStateChange();
+    };
+
+    this.ws.onclose = () => {
+      clearInterval(this.pingTimer);
+      if (this.closed) return;
+      clearTimeout(this.reconnectTimer);
+      const wait = this.backoffMs;
+      this.backoffMs = Math.min(this.backoffMs * 2, 30000);
+      this.reconnectTimer = setTimeout(() => this.connectIrc(), wait);
+    };
+  }
+
+  parseIrcPrivmsg(line) {
+    try {
+      let tags = {};
+      let rest = line;
+      if (rest.startsWith('@')) {
+        const spaceIdx = rest.indexOf(' ');
+        const rawTags = rest.slice(1, spaceIdx);
+        rest = rest.slice(spaceIdx + 1);
+        for (const pair of rawTags.split(';')) {
+          const [k, v] = pair.split('=');
+          tags[k] = v || '';
+        }
+      }
+
+      const privIdx = rest.indexOf(' PRIVMSG ');
+      if (privIdx === -1) return null;
+      const prefix = rest.slice(0, privIdx);
+      const afterPriv = rest.slice(privIdx + 9);
+      const colonIdx = afterPriv.indexOf(' :');
+      if (colonIdx === -1) return null;
+
+      const text = afterPriv.slice(colonIdx + 2);
+      const loginMatch = prefix.match(/^:([^!]+)!/);
+      const login = loginMatch ? loginMatch[1] : 'twitch_user';
+      const username = tags['display-name'] || login;
+      const color = tags['color'] || '#a855f7';
+
+      return {
+        id: tags['id'] || `${Date.now()}-${Math.random()}`,
+        sourceId: this.source.id,
+        platform: 'twitch',
+        userId: `tw:${tags['user-id'] || login.toLowerCase()}`,
+        username,
+        color,
+        text,
+        emotes: [],
+        timestamp: Date.now()
+      };
+    } catch {
+      return null;
     }
   }
 }
