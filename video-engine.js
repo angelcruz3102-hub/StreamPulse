@@ -17,32 +17,12 @@ function applySecureIframeAttrs(iframe, titleText) {
   iframe.title = sanitizeText(titleText || 'Reproductor en vivo', 100);
 }
 
-function pickBestQualityLevel(levels, ecoMode, ecoShowVideo) {
+function pickBestQualityLevel(levels, ecoMode) {
   if (!Array.isArray(levels) || levels.length === 0) return 0;
-
-  // En Modo Ahorro: si el video está oculto usa el nivel más ligero (audio-only o mínima resolución);
-  // si el usuario pulsó "Ver imagen", usa el nivel de video más ligero (~360p/480p) para ahorrar datos.
   if (ecoMode) {
-    if (!ecoShowVideo) {
-      const audioIdx = levels.findIndex((l) => l.height === 0 || /audio/i.test(l.name || ''));
-      if (audioIdx > -1) return audioIdx;
-    }
-    let lowestVideoIdx = 0;
-    let lowestScore = Infinity;
-    levels.forEach((lvl, idx) => {
-      const h = Number(lvl.height || 0);
-      const br = Number(lvl.bitrate || 0);
-      if (ecoShowVideo && h === 0) return;
-      const score = (h > 0 ? h * 100000 : 50000) + br;
-      if (score < lowestScore) {
-        lowestScore = score;
-        lowestVideoIdx = idx;
-      }
-    });
-    return lowestVideoIdx;
+    const audioIdx = levels.findIndex((l) => l.height === 0 || /audio/i.test(l.name || ''));
+    return audioIdx > -1 ? audioIdx : 0;
   }
-
-  // Modo normal: máxima resolución y bitrate disponibles (ej. 1080p60)
   let bestIdx = levels.length - 1;
   let bestScore = -1;
   levels.forEach((lvl, idx) => {
@@ -57,79 +37,6 @@ function pickBestQualityLevel(levels, ecoMode, ecoShowVideo) {
   return bestIdx;
 }
 
-/**
- * Filtra segmentos de anuncios conocidos en manifiestos HLS (.m3u8) cuando no vienen soldados (SSAI)
- */
-function stripAdSegmentsFromManifest(manifestText) {
-  if (typeof manifestText !== 'string' || !manifestText.includes('#EXTM3U')) {
-    return { text: manifestText, blockedCount: 0 };
-  }
-
-  const adPattern = /(twitch-stitched-ad|amazon-adsystem|doubleclick\.net|googlesyndication|\/ad\/|stitched-ad|preroll|midroll)/i;
-  const lines = manifestText.split('\n');
-  const out = [];
-  let skipNextUri = false;
-  let inAdCue = false;
-  let blockedCount = 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    if (line.startsWith('#EXT-X-CUE-OUT')) {
-      inAdCue = true;
-      blockedCount++;
-      continue;
-    }
-    if (line.startsWith('#EXT-X-CUE-IN')) {
-      inAdCue = false;
-      continue;
-    }
-    if (line.startsWith('#EXT-X-DATERANGE') && adPattern.test(line)) {
-      blockedCount++;
-      continue;
-    }
-    if (inAdCue) {
-      if (!line.startsWith('#')) blockedCount++;
-      continue;
-    }
-    if (line.startsWith('#EXTINF')) {
-      const nextLine = lines[i + 1] || '';
-      if (adPattern.test(line) || adPattern.test(nextLine)) {
-        skipNextUri = true;
-        blockedCount++;
-        continue;
-      }
-    }
-    if (skipNextUri && !line.startsWith('#')) {
-      skipNextUri = false;
-      continue;
-    }
-
-    out.push(line);
-  }
-
-  return { text: out.join('\n'), blockedCount };
-}
-
-function createAdFilterLoader(BaseLoader, onAdFiltered) {
-  return class AdFilterLoader extends BaseLoader {
-    load(context, config, callbacks) {
-      const origSuccess = callbacks.onSuccess;
-      callbacks.onSuccess = (response, stats, ctx, networkDetails) => {
-        if (typeof response?.data === 'string' && response.data.includes('#EXTM3U')) {
-          const { text, blockedCount } = stripAdSegmentsFromManifest(response.data);
-          response.data = text;
-          if (blockedCount > 0 && typeof onAdFiltered === 'function') {
-            onAdFiltered(blockedCount);
-          }
-        }
-        origSuccess(response, stats, ctx, networkDetails);
-      };
-      super.load(context, config, callbacks);
-    }
-  };
-}
-
 export class VideoEngine {
   constructor(onMetricsUpdate, onFault) {
     this.onMetricsUpdate = onMetricsUpdate;
@@ -139,11 +46,10 @@ export class VideoEngine {
     this.canvas.width = 32;
     this.canvas.height = 18;
     this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
-    // Inspección continua en segundo plano cada 500 ms (2 veces por segundo)
     this.timer = setInterval(() => this.inspectAll(), 500);
   }
 
-  mountHlsSource(source, containerEl, ecoMode, onAudioReady, useCors = true, ecoShowVideo = false) {
+  mountHlsSource(source, containerEl, ecoMode, onAudioReady, useCors = true) {
     this.unmountSource(source.id);
     if (!isValidHttpsStreamUrl(source.playbackUrl)) return;
 
@@ -180,8 +86,6 @@ export class VideoEngine {
       badStreakTicks: 0,
       goodStreakTicks: 0,
       adBreak: false,
-      adStartedAt: 0,
-      adBlockedSegments: 0,
       audioLinked: false
     };
 
@@ -197,16 +101,11 @@ export class VideoEngine {
     video.addEventListener('playing', linkAudioOnce, { once: true });
 
     if (window.Hls && window.Hls.isSupported()) {
-      const AdLoader = createAdFilterLoader(window.Hls.DefaultConfig.loader, (count) => {
-        entry.adBlockedSegments += count;
-      });
-
       const hls = new window.Hls({
         lowLatencyMode: true,
         maxBufferLength: 12,
         enableWorker: true,
-        capLevelToPlayerSize: false,
-        loader: AdLoader
+        capLevelToPlayerSize: false
       });
       entry.hls = hls;
       hls.loadSource(source.playbackUrl);
@@ -215,18 +114,29 @@ export class VideoEngine {
       hls.on(window.Hls.Events.MANIFEST_PARSED, (_evt, data) => {
         const levels = data.levels || [];
         if (levels.length > 0) {
-          const chosen = pickBestQualityLevel(levels, ecoMode, ecoShowVideo);
+          const chosen = pickBestQualityLevel(levels, ecoMode);
           hls.currentLevel = chosen;
           hls.loadLevel = chosen;
-          entry.bitrateKbps = Math.round((levels[chosen]?.bitrate || 0) / 1000);
+          const lvl = levels[chosen];
+          if (lvl?.bitrate) entry.bitrateKbps = Math.round(lvl.bitrate / 1000);
+          if (lvl?.width) entry.width = lvl.width;
+          if (lvl?.height) entry.height = lvl.height;
         }
         video.play().then(linkAudioOnce).catch(() => {});
+      });
+
+      hls.on(window.Hls.Events.FRAG_LOADED, (_evt, data) => {
+        const stats = data?.frag?.stats;
+        if (stats && typeof stats.loading?.end === 'number' && typeof stats.loading?.start === 'number') {
+          const fragMs = Math.max(1, Math.round(stats.loading.end - stats.loading.start));
+          source.lastLatencyMs = fragMs;
+        }
       });
 
       hls.on(window.Hls.Events.ERROR, (_evt, errData) => {
         if (errData.fatal) {
           if (useCors) {
-            this.mountHlsSource(source, containerEl, ecoMode, onAudioReady, false, ecoShowVideo);
+            this.mountHlsSource(source, containerEl, ecoMode, onAudioReady, false);
           } else if (source.platform === 'kick') {
             this.mountKickIframe(source, containerEl);
           } else if (source.platform === 'twitch') {
@@ -238,31 +148,16 @@ export class VideoEngine {
       hls.on(window.Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
         const lvl = hls.levels?.[data.level];
         if (lvl?.bitrate) entry.bitrateKbps = Math.round(lvl.bitrate / 1000);
+        if (lvl?.width) entry.width = lvl.width;
+        if (lvl?.height) entry.height = lvl.height;
       });
 
       hls.on(window.Hls.Events.LEVEL_UPDATED, (_evt, data) => {
         const details = data.details;
         const rawTags = details?.dateRanges || {};
-        const hasDateRangeAd = Object.values(rawTags).some((dr) =>
-          /ad|stitched|amazon|preroll|midroll/i.test(String(dr.id || '') + String(dr.class || ''))
+        entry.adBreak = Object.values(rawTags).some((dr) =>
+          /ad|stitched|amazon/i.test(String(dr.id || '') + String(dr.class || ''))
         );
-        const frags = details?.fragments || [];
-        const hasFragAd = frags.some((f) =>
-          Array.isArray(f.tagList) &&
-          f.tagList.some((t) => /CUE-OUT|DATERANGE|SCTE35|AD/i.test(String(t[0] || '') + String(t[1] || '')))
-        );
-
-        const isAdNow = hasDateRangeAd || hasFragAd;
-        if (isAdNow && !entry.adBreak) {
-          entry.adStartedAt = Date.now();
-          // Intentar saltar al borde en vivo si los segmentos publicitarios fueron filtrados
-          if (typeof hls.liveSyncPosition === 'number' && hls.liveSyncPosition > video.currentTime + 1.5) {
-            try { video.currentTime = hls.liveSyncPosition; } catch { /* ignore */ }
-          }
-        } else if (!isAdNow) {
-          entry.adStartedAt = 0;
-        }
-        entry.adBreak = isAdNow;
       });
     } else {
       video.src = source.playbackUrl;
@@ -273,17 +168,12 @@ export class VideoEngine {
     this.players.set(source.id, entry);
   }
 
-  setEcoMode(ecoMode, ecoShowVideo = false) {
+  setEcoMode(ecoMode) {
     for (const entry of this.players.values()) {
       if (entry.hls && Array.isArray(entry.hls.levels) && entry.hls.levels.length > 0) {
-        const chosen = pickBestQualityLevel(entry.hls.levels, ecoMode, ecoShowVideo);
+        const chosen = pickBestQualityLevel(entry.hls.levels, ecoMode);
         entry.hls.currentLevel = chosen;
         entry.hls.loadLevel = chosen;
-        const lvl = entry.hls.levels[chosen];
-        if (lvl?.bitrate) entry.bitrateKbps = Math.round(lvl.bitrate / 1000);
-      }
-      if (entry.video && entry.video.paused) {
-        entry.video.play().catch(() => {});
       }
     }
   }
@@ -312,9 +202,7 @@ export class VideoEngine {
       bufferAheadSec: null,
       width: 0,
       height: 0,
-      adBreak: false,
-      adStartedAt: 0,
-      adBlockedSegments: 0
+      adBreak: false
     });
   }
 
@@ -343,9 +231,7 @@ export class VideoEngine {
       bufferAheadSec: null,
       width: 0,
       height: 0,
-      adBreak: false,
-      adStartedAt: 0,
-      adBlockedSegments: 0
+      adBreak: false
     });
   }
 
@@ -374,9 +260,7 @@ export class VideoEngine {
       bufferAheadSec: null,
       width: 0,
       height: 0,
-      adBreak: false,
-      adStartedAt: 0,
-      adBlockedSegments: 0
+      adBreak: false
     });
   }
 
@@ -416,9 +300,7 @@ export class VideoEngine {
           bufferAheadSec: null,
           width: 0,
           height: 0,
-          adBreak: false,
-          adElapsedSec: 0,
-          adBlockedSegments: 0
+          adBreak: false
         });
         continue;
       }
@@ -427,8 +309,8 @@ export class VideoEngine {
       const now = performance.now();
       const dtSec = Math.max(0.25, (now - entry.lastCheckTs) / 1000);
       entry.lastCheckTs = now;
-      entry.width = v.videoWidth || 0;
-      entry.height = v.videoHeight || 0;
+      if (v.videoWidth > 0) entry.width = v.videoWidth;
+      if (v.videoHeight > 0) entry.height = v.videoHeight;
 
       if (v.buffered && v.buffered.length > 0) {
         const end = v.buffered.end(v.buffered.length - 1);
@@ -482,13 +364,11 @@ export class VideoEngine {
         } catch { /* cross-origin canvas fallback */ }
       }
 
-      if (!entry.adBreak) {
-        if (freeze) this.onFault(sourceId, 'VIDEO_FREEZE', 'Imagen congelada en directo (>6 s)');
-        if (blackScreen) this.onFault(sourceId, 'VIDEO_BLACK', 'Pantalla negra detectada (>5 s)');
-      }
+      if (freeze) this.onFault(sourceId, 'VIDEO_FREEZE', 'Imagen congelada en directo (>6 s)');
+      if (blackScreen) this.onFault(sourceId, 'VIDEO_BLACK', 'Pantalla negra detectada (>5 s)');
 
-      const hasCritical = !entry.adBreak && (freeze || blackScreen);
-      const hasWarning = !entry.adBreak && (entry.waitingCount > 2 || (entry.fps !== null && entry.fps > 0 && entry.fps < 15));
+      const hasCritical = freeze || blackScreen;
+      const hasWarning = entry.waitingCount > 2 || (entry.fps !== null && entry.fps > 0 && entry.fps < 15);
 
       if (hasCritical || hasWarning) {
         entry.badStreakTicks++;
@@ -504,10 +384,6 @@ export class VideoEngine {
         }
       }
 
-      const adElapsedSec = entry.adBreak && entry.adStartedAt > 0
-        ? Math.max(1, Math.floor((Date.now() - entry.adStartedAt) / 1000))
-        : 0;
-
       this.onMetricsUpdate(sourceId, {
         light: entry.light,
         freeze,
@@ -520,9 +396,7 @@ export class VideoEngine {
         bufferAheadSec: entry.bufferAheadSec,
         width: entry.width,
         height: entry.height,
-        adBreak: entry.adBreak,
-        adElapsedSec,
-        adBlockedSegments: entry.adBlockedSegments
+        adBreak: entry.adBreak
       });
     }
   }
