@@ -96,12 +96,13 @@ export function saveKickChatId(slug, chatroomId) {
 }
 
 export function computeCapabilities(source) {
-  const isHls = Boolean(source?.hasHls || source?.videoMetrics?.fps);
+  const vm = source?.videoMetrics || null;
+  const isHls = Boolean(source?.hasHls || vm?.fps);
   return {
     hls: isHls,
     audio: isHls,
-    fps: isHls,
-    bitrate: isHls && Boolean(source?.videoMetrics?.bitrateKbps),
+    fps: isHls && typeof vm?.fps === 'number',
+    bitrate: isHls && typeof vm?.bitrateKbps === 'number',
     viewers: typeof source?.viewers === 'number',
     uptime: typeof source?.startedAt === 'number' && source.startedAt > 0,
     chat: !source?.ytNoApiKey
@@ -110,6 +111,7 @@ export function computeCapabilities(source) {
 
 export function sourceViewModel(source) {
   const caps = computeCapabilities(source);
+  const vm = source?.videoMetrics || null;
   return {
     id: source.id,
     platform: source.platform,
@@ -119,8 +121,8 @@ export function sourceViewModel(source) {
     status: source.status,
     viewers: caps.viewers ? source.viewers : null,
     startedAt: caps.uptime ? source.startedAt : null,
-    fps: caps.fps ? source.videoMetrics.fps : null,
-    bitrateKbps: caps.bitrate ? source.videoMetrics.bitrateKbps : null,
+    fps: caps.fps ? vm.fps : null,
+    bitrateKbps: caps.bitrate ? vm.bitrateKbps : null,
     errorCause: source.errorCause ? sanitizeText(source.errorCause, 180) : null,
     capabilities: caps
   };
@@ -137,7 +139,6 @@ export function parseStreamInputs(raw) {
   const seen = new Set();
 
   for (const token of tokens) {
-    // Normaliza atajos rápidos (ej. twitch.tv/canal sin https://) antes de validar
     let normalized = token;
     if (/^(?:www\.|m\.)?(?:twitch\.tv|kick\.com|youtube\.com|youtu\.be)\//i.test(token)) {
       normalized = `https://${token}`;
