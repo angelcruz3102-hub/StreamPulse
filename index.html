@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#090d16" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net https://files.kick.com https://i.ytimg.com https://yt3.ggpht.com; connect-src 'self' https://streampulse-worker.angel-j-r-f-c.workers.dev https://gql.twitch.tv wss://irc-ws.chat.twitch.tv https://*.ttvnw.net https://kick.com https://api.kick.com wss://ws-us2.pusher.com https://ntfy.sh https://*.peerjs.com wss://*.peerjs.com; frame-src https://player.twitch.tv https://player.kick.com https://www.youtube.com https://www.youtube-nocookie.com; media-src 'self' blob: https://*.ttvnw.net https://*.kick.com https://*.live-video.net; object-src 'none'; base-uri 'self'"
+    content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net https://files.kick.com https://i.ytimg.com https://yt3.ggpht.com; connect-src 'self' https://streampulse-worker.angel-j-r-f-c.workers.dev https://gql.twitch.tv wss://irc-ws.chat.twitch.tv https://*.ttvnw.net https://kick.com https://api.kick.com wss://ws-us2.pusher.com https://ntfy.sh; frame-src https://player.twitch.tv https://player.kick.com https://www.youtube.com https://www.youtube-nocookie.com; media-src 'self' blob: https://*.ttvnw.net https://*.kick.com https://*.live-video.net; object-src 'none'; base-uri 'self'"
   />
   <title>StreamPulse — Copiloto de Directos Multiplataforma</title>
   <link rel="manifest" href="./manifest.webmanifest" />
@@ -79,7 +79,7 @@
   </section>
 
   <main class="dashboard-grid">
-    <!-- Columna izquierda: Salud, Audio, Video y Sala -->
+    <!-- Columna izquierda: Salud, Audio interno automático y Video -->
     <div class="left-column">
       <section class="card">
         <div class="card-header">
@@ -93,20 +93,8 @@
 
       <section id="audioCard" class="card">
         <div class="card-header">
-          <h2>🎙️ Audio en Vivo (Adaptativo)</h2>
-          <span id="audioStateBadge" class="badge badge-neutral">LISTO · 30s OK / 5s FALLO</span>
-        </div>
-
-        <div class="audio-source-row">
-          <button id="btnCaptureAudio" class="btn-primary btn-xs" type="button">🎙️ Analizar audio</button>
-          <select id="audioIntervalSelect" aria-label="Modo de muestreo de audio">
-            <option value="adaptive-5" selected>Adaptativo (30s OK → 5s fallo)</option>
-            <option value="adaptive-10">Adaptativo (30s OK → 10s fallo)</option>
-            <option value="60000">Cada 1 min (10s si falla)</option>
-          </select>
-          <select id="audioMasterSelect" aria-label="Canal de audio">
-            <option value="auto">Fuente automática</option>
-          </select>
+          <h2>🎙️ Audio en Vivo (Interno · Automático)</h2>
+          <span id="audioStateBadge" class="badge badge-neutral">ESPERANDO STREAM</span>
         </div>
 
         <div class="audio-metrics-row">
@@ -161,17 +149,6 @@
           </div>
         </div>
         <div id="markersList" class="markers-list"></div>
-      </section>
-
-      <section class="card studio-only">
-        <div class="card-header">
-          <h2>🛠️ Estado de Conexión & Moderadores</h2>
-        </div>
-        <div class="room-controls">
-          <button id="btnCreateRoom" class="btn-primary btn-xs" type="button">🔗 Crear sala moderador</button>
-        </div>
-        <div id="roomShareBox" class="room-share hidden"></div>
-        <div id="diagnosticsList" class="diagnostics-list"></div>
       </section>
     </div>
 
