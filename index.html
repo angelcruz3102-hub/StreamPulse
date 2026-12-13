@@ -16,6 +16,7 @@
 <body>
   <div id="modeBanner" class="top-banner hidden" role="status" aria-live="polite"></div>
   <div id="alertToast" class="alert-toast hidden" role="alert" aria-live="assertive"></div>
+  <div id="screenFlashOverlay" class="screen-flash hidden" aria-hidden="true"></div>
 
   <header class="topbar">
     <div class="brand">
@@ -33,7 +34,7 @@
 
     <div class="topbar-right">
       <span class="pill">Viewers: <strong id="totalViewers">—</strong></span>
-      <button id="btnMuteAlerts" class="btn-ghost" type="button" title="Silenciar alertas 5 min" aria-label="Silenciar alertas 5 minutos">🔊</button>
+      <button id="btnMuteAlerts" class="btn-ghost" type="button" title="Silenciar alertas sonoras 5 min" aria-label="Silenciar alertas sonoras 5 minutos">🔊</button>
       <button id="btnDemo" class="btn-ghost" type="button">Demo</button>
       <button id="btnConfig" class="btn-ghost" type="button">⚙️ Notificaciones</button>
     </div>
@@ -53,6 +54,30 @@
     <div id="activeChips" class="chips-row"></div>
   </section>
 
+  <!-- Semáforo en tiempo real (Estudio e IRL) -->
+  <section id="trafficLightBar" class="traffic-bar" aria-label="Semáforo de estado en vivo">
+    <div class="traffic-lights">
+      <div id="tlAudio" class="tl-pill neutral">
+        <span class="tl-dot" aria-hidden="true"></span>
+        <span class="tl-name">AUDIO</span>
+        <strong id="tlAudioState">En espera</strong>
+      </div>
+      <div id="tlVideo" class="tl-pill neutral">
+        <span class="tl-dot" aria-hidden="true"></span>
+        <span class="tl-name">VIDEO</span>
+        <strong id="tlVideoState">En espera</strong>
+      </div>
+      <div id="tlSignal" class="tl-pill neutral">
+        <span class="tl-dot" aria-hidden="true"></span>
+        <span class="tl-name">SEÑAL</span>
+        <strong id="tlSignalState">En espera</strong>
+      </div>
+    </div>
+    <div id="redFlagBadge" class="red-flag hidden" role="status" aria-live="polite">
+      🚩 REVISAR DIRECTO
+    </div>
+  </section>
+
   <main class="dashboard-grid">
     <!-- Columna izquierda: Salud, Audio, Video y Sala -->
     <div class="left-column">
@@ -68,16 +93,16 @@
 
       <section id="audioCard" class="card">
         <div class="card-header">
-          <h2>🎙️ Audio en Vivo (Muestreo Periódico)</h2>
-          <span id="audioStateBadge" class="badge badge-neutral">LISTO PARA MUESTREO</span>
+          <h2>🎙️ Audio en Vivo (Adaptativo)</h2>
+          <span id="audioStateBadge" class="badge badge-neutral">LISTO · 30s OK / 5s FALLO</span>
         </div>
 
         <div class="audio-source-row">
           <button id="btnCaptureAudio" class="btn-primary btn-xs" type="button">🎙️ Analizar audio</button>
-          <select id="audioIntervalSelect" aria-label="Frecuencia de análisis de audio">
-            <option value="5000">Cada 5 segundos</option>
-            <option value="10000" selected>Cada 10 segundos</option>
-            <option value="60000">Cada 1 minuto</option>
+          <select id="audioIntervalSelect" aria-label="Modo de muestreo de audio">
+            <option value="adaptive-5" selected>Adaptativo (30s OK → 5s fallo)</option>
+            <option value="adaptive-10">Adaptativo (30s OK → 10s fallo)</option>
+            <option value="60000">Cada 1 min (10s si falla)</option>
           </select>
           <select id="audioMasterSelect" aria-label="Canal de audio">
             <option value="auto">Fuente automática</option>
@@ -110,7 +135,7 @@
 
       <section class="card">
         <div class="card-header">
-          <h2>🎬 Video, Señal & Hype</h2>
+          <h2>🎬 Video, Calidad & Hype</h2>
           <div class="video-toolbar">
             <button id="btnEcoMode" class="btn-ghost btn-xs irl-only" type="button">🔋 Modo Ahorro IRL: OFF</button>
           </div>
@@ -122,7 +147,7 @@
         </div>
 
         <div class="video-metrics-grid">
-          <div class="metric-box"><span>Señal & Imagen</span><strong id="videoImageState">—</strong></div>
+          <div class="metric-box"><span>Calidad & Imagen</span><strong id="videoImageState">—</strong></div>
           <div class="metric-box" id="metricBoxFps"><span>FPS / Perdidos</span><strong id="videoFpsState">—</strong></div>
           <div class="metric-box" id="metricBoxBitrate"><span>Bitrate / Latencia</span><strong id="videoBitrateState">—</strong></div>
           <div class="metric-box"><span>Hype (0–100)</span><strong id="videoHypeState">—</strong></div>
