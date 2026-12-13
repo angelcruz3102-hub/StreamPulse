@@ -2,6 +2,43 @@ import { STATUS, store, setDiagnostic, getSavedKickChatId, saveKickChatId } from
 import { SAFE_REGEX, sanitizeChatMessage, sanitizeText } from '../security.js';
 
 const PUSHER_WS_URL = 'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false';
+const KICK_EMOTE_RE = /\[emote:([A-Za-z0-9_-]{1,64}):([^\]]{1,30})\]/g;
+
+function buildKickMessageParts(rawText) {
+  const cleanText = String(rawText || '');
+  const parts = [];
+  let lastIdx = 0;
+  let match;
+  KICK_EMOTE_RE.lastIndex = 0;
+
+  while ((match = KICK_EMOTE_RE.exec(cleanText)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push({ type: 'text', value: cleanText.slice(lastIdx, match.index) });
+    }
+    parts.push({
+      type: 'emote',
+      url: `https://files.kick.com/emotes/${encodeURIComponent(match[1])}/fullsize`,
+      code: match[2]
+    });
+    lastIdx = match.index + match[0].length;
+  }
+
+  if (lastIdx < cleanText.length) {
+    parts.push({ type: 'text', value: cleanText.slice(lastIdx) });
+  }
+
+  return parts.length ? parts : [{ type: 'text', value: cleanText }];
+}
+
+function detectKickRole(sender) {
+  const badges = Array.isArray(sender?.identity?.badges) ? sender.identity.badges : [];
+  for (const b of badges) {
+    const t = String(b?.type || '').toLowerCase();
+    if (t === 'broadcaster') return 'broadcaster';
+    if (t === 'moderator') return 'moderator';
+  }
+  return null;
+}
 
 export class KickConnector {
   constructor(source, callbacks) {
@@ -11,10 +48,11 @@ export class KickConnector {
     this.pollTimer = null;
     this.reconnectTimer = null;
     this.connectTimeout = null;
-    this.backoffMs = 1000;
+    this.backoffMs = 1500;
     this.closed = false;
     this.apiOk = false;
     this.chatroomId = getSavedKickChatId(source.slug);
+    this.seenMessageIds = new Set();
   }
 
   async start() {
@@ -31,9 +69,9 @@ export class KickConnector {
     this.source.status = STATUS.CONECTANDO;
     this.cb.onStateChange();
 
-    await this.resolveChannel();
+    await this.resolveChannel(false);
 
-    if (this.chatroomId) {
+    if (this.chatroomId && !this.ws) {
       this.connectPusher(this.chatroomId);
     }
 
@@ -58,7 +96,6 @@ export class KickConnector {
     if (!Number.isInteger(numericId) || numericId <= 0) return;
     this.chatroomId = numericId;
     saveKickChatId(this.source.slug, numericId);
-    this.source.needsManualKickId = false;
     this.connectPusher(numericId);
   }
 
@@ -133,14 +170,19 @@ export class KickConnector {
       }
       this.source.status = STATUS.OK;
       this.source.errorCause = '';
+
       if (!isPoll) {
         this.cb.onPlaybackReady(this.source);
       }
+      if (this.chatroomId && !this.ws) {
+        this.connectPusher(this.chatroomId);
+      }
+
       setDiagnostic(diagKey, {
         name: `Kick API (${slug})`,
         status: STATUS.OK,
         lastResponse: `${resolved.live ? 'EN VIVO' : 'Offline'} · Sala: #${this.chatroomId || '—'}`,
-        retryFn: () => this.resolveChannel()
+        retryFn: () => this.resolveChannel(false)
       });
     } else if (!this.apiOk) {
       this.source.status = STATUS.ERROR;
@@ -149,7 +191,7 @@ export class KickConnector {
         name: `Kick API (${slug})`,
         status: STATUS.ERROR,
         errorCause: lastErr || 'Bloqueo en Kick API',
-        retryFn: () => this.resolveChannel()
+        retryFn: () => this.resolveChannel(false)
       });
     }
 
@@ -161,6 +203,7 @@ export class KickConnector {
     if (this.closed || !Number.isInteger(cid) || cid <= 0) return;
     if (this.ws) {
       try { this.ws.close(); } catch { /* ignore */ }
+      this.ws = null;
     }
 
     const slug = this.source.slug;
@@ -170,15 +213,29 @@ export class KickConnector {
 
     clearTimeout(this.connectTimeout);
     this.connectTimeout = setTimeout(() => {
-      if (this.source.chatStatus !== STATUS.OK) {
-        this.activateChatEmbedFallback('Timeout Pusher · usando chat oficial');
+      if (this.source.chatStatus !== STATUS.OK && !this.closed) {
+        setDiagnostic(diagKey, {
+          name: `Kick Chat (${slug} · sala #${cid})`,
+          status: STATUS.CONECTANDO,
+          lastResponse: 'Reintentando WebSocket de chat...',
+          retryFn: () => this.connectPusher(cid)
+        });
+        this.cb.onStateChange();
+        this.scheduleReconnect(cid);
       }
-    }, 8000);
+    }, 15000);
 
     try {
       this.ws = new WebSocket(PUSHER_WS_URL);
     } catch (err) {
-      this.activateChatEmbedFallback(`WebSocket bloqueado (${err.message})`);
+      this.source.chatStatus = STATUS.ERROR;
+      setDiagnostic(diagKey, {
+        name: `Kick Chat (${slug})`,
+        status: STATUS.ERROR,
+        errorCause: `WebSocket bloqueado (${err.message})`,
+        retryFn: () => this.connectPusher(cid)
+      });
+      this.cb.onStateChange();
       return;
     }
 
@@ -191,22 +248,34 @@ export class KickConnector {
           event: 'pusher:subscribe',
           data: { channel: `chatrooms.${cid}.v2` }
         }));
+        this.ws.send(JSON.stringify({
+          event: 'pusher:subscribe',
+          data: { channel: `chatrooms.${cid}` }
+        }));
       } else if (frame.event === 'pusher_internal:subscription_succeeded') {
         clearTimeout(this.connectTimeout);
-        this.backoffMs = 1000;
+        this.backoffMs = 1500;
         this.source.chatStatus = STATUS.OK;
-        this.source.status = STATUS.OK;
-        this.source.kickChatEmbed = false;
-        this.source.errorCause = '';
+        if (this.apiOk) {
+          this.source.status = STATUS.OK;
+          this.source.errorCause = '';
+        }
         setDiagnostic(diagKey, {
           name: `Kick Chat (${slug} · sala #${cid})`,
           status: STATUS.OK,
-          lastResponse: `Suscrito a chatrooms.${cid}.v2`,
+          lastResponse: `Chat conectado (sala #${cid})`,
           retryFn: () => this.connectPusher(cid)
         });
         this.cb.onStateChange();
       } else if (frame.event === 'pusher:error' || frame.event === 'pusher:subscription_error') {
-        this.activateChatEmbedFallback('Modo chat embed oficial de Kick');
+        this.source.chatStatus = STATUS.ERROR;
+        setDiagnostic(diagKey, {
+          name: `Kick Chat (${slug} · sala #${cid})`,
+          status: STATUS.ERROR,
+          errorCause: 'Kick rechazó la suscripción al chat',
+          retryFn: () => this.connectPusher(cid)
+        });
+        this.cb.onStateChange();
       } else if (frame.event === 'pusher:ping') {
         this.ws.send(JSON.stringify({ event: 'pusher:pong', data: {} }));
       } else if (
@@ -219,59 +288,55 @@ export class KickConnector {
     };
 
     this.ws.onerror = () => {
-      this.activateChatEmbedFallback('Modo chat embed oficial de Kick');
+      this.source.chatStatus = STATUS.ERROR;
+      setDiagnostic(diagKey, {
+        name: `Kick Chat (${slug} · sala #${cid})`,
+        status: STATUS.ERROR,
+        errorCause: 'Error de red en WebSocket Kick',
+        retryFn: () => this.connectPusher(cid)
+      });
+      this.cb.onStateChange();
     };
 
     this.ws.onclose = () => {
-      if (this.closed || this.source.kickChatEmbed) return;
-      clearTimeout(this.reconnectTimer);
-      const wait = this.backoffMs;
-      this.backoffMs = Math.min(this.backoffMs * 2, 30000);
-      this.reconnectTimer = setTimeout(() => this.connectPusher(cid), wait);
+      this.ws = null;
+      if (this.closed) return;
+      this.scheduleReconnect(cid);
     };
   }
 
-  activateChatEmbedFallback(note) {
-    clearTimeout(this.connectTimeout);
-    if (this.ws) {
-      try { this.ws.close(); } catch { /* ignore */ }
-      this.ws = null;
-    }
-
-    this.source.chatStatus = STATUS.SIN_DATOS;
-    this.source.kickChatEmbed = true;
-    if (this.apiOk) {
-      this.source.status = STATUS.OK;
-      this.source.errorCause = '';
-    }
-
-    setDiagnostic(`${this.source.id}:chat`, {
-      name: `Kick Chat (${this.source.slug})`,
-      status: STATUS.OK,
-      lastResponse: note,
-      retryFn: () => this.connectPusher(this.chatroomId)
-    });
-
-    this.cb.onPlaybackReady(this.source);
-    this.cb.onStateChange();
+  scheduleReconnect(cid) {
+    clearTimeout(this.reconnectTimer);
+    const wait = this.backoffMs;
+    this.backoffMs = Math.min(this.backoffMs * 2, 30000);
+    this.reconnectTimer = setTimeout(() => this.connectPusher(cid), wait);
   }
 
   parseKickMessage(rawData) {
     try {
       const payload = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
+      const msgId = String(payload?.id || `${Date.now()}-${Math.random()}`);
+      if (this.seenMessageIds.has(msgId)) return null;
+      this.seenMessageIds.add(msgId);
+      if (this.seenMessageIds.size > 400) {
+        const oldest = this.seenMessageIds.values().next().value;
+        this.seenMessageIds.delete(oldest);
+      }
+
       const sender = payload?.sender || {};
       const username = sender.username || 'KickUser';
       const color = sender.identity?.color || '#53fc18';
       const content = String(payload?.content || '');
 
       const emotes = [];
-      const emoteMatches = content.matchAll(/\[emote:([A-Za-z0-9_-]{1,64}):([^\]]{1,30})\]/g);
-      for (const m of emoteMatches) {
+      KICK_EMOTE_RE.lastIndex = 0;
+      let m;
+      while ((m = KICK_EMOTE_RE.exec(content)) !== null) {
         emotes.push({ id: m[1], code: m[2] });
       }
 
-      return sanitizeChatMessage({
-        id: payload?.id || `${Date.now()}-${Math.random()}`,
+      const baseMsg = sanitizeChatMessage({
+        id: msgId,
         sourceId: this.source.id,
         platform: 'kick',
         userId: `kc:${sender.id || username.toLowerCase()}`,
@@ -281,6 +346,11 @@ export class KickConnector {
         emotes,
         timestamp: Date.now()
       });
+
+      if (!baseMsg) return null;
+      baseMsg.parts = buildKickMessageParts(content);
+      baseMsg.role = detectKickRole(sender);
+      return baseMsg;
     } catch {
       return null;
     }
