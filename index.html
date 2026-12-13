@@ -53,7 +53,7 @@
     <div id="activeChips" class="chips-row"></div>
   </section>
 
-  <!-- Semáforo interactivo desplegable -->
+  <!-- Semáforo interactivo desplegable (siempre midiendo en segundo plano) -->
   <section id="trafficLightBar" class="traffic-bar" aria-label="Semáforo de estado en vivo">
     <div class="traffic-lights">
       <button id="tlAudio" class="tl-pill neutral" type="button" aria-expanded="false" aria-controls="drawerAudio">
@@ -86,7 +86,7 @@
     <div id="drawerAudio" class="tl-drawer hidden" role="region" aria-label="Detalles de Audio">
       <div class="drawer-header">
         <div class="drawer-title-group">
-          <h3>🎙️ Audio</h3>
+          <h3>🎙️ Audio en Vivo (Segundo plano)</h3>
           <span id="audioStateBadge" class="badge badge-neutral">ESPERANDO</span>
         </div>
         <button id="btnCloseDrawerAudio" class="btn-ghost btn-xs" type="button" aria-label="Cerrar panel de audio">✕</button>
@@ -121,15 +121,18 @@
     <div id="drawerVideo" class="tl-drawer hidden" role="region" aria-label="Detalles de Video">
       <div class="drawer-header">
         <div class="drawer-title-group">
-          <h3>🎬 Video & Calidad</h3>
+          <h3>🎬 Video & Calidad (Tiempo real)</h3>
           <span id="videoStateBadge" class="badge badge-neutral">ESPERANDO</span>
         </div>
-        <button id="btnCloseDrawerVideo" class="btn-ghost btn-xs" type="button" aria-label="Cerrar panel de video">✕</button>
+        <div class="drawer-actions">
+          <button id="btnDrawerToggleVideo" class="btn-ghost btn-xs hidden" type="button">👁️ Ver imagen</button>
+          <button id="btnCloseDrawerVideo" class="btn-ghost btn-xs" type="button" aria-label="Cerrar panel de video">✕</button>
+        </div>
       </div>
 
       <div class="drawer-video-preview">
         <canvas id="videoAnalysisCanvas" width="480" height="270"></canvas>
-        <div id="videoPreviewOverlay" class="preview-hud">Analizando fotogramas en tiempo real...</div>
+        <div id="videoPreviewOverlay" class="preview-hud">Midiendo parámetros en segundo plano...</div>
       </div>
 
       <div class="video-metrics-grid">
@@ -166,18 +169,38 @@
   </section>
 
   <main class="dashboard-grid">
-    <!-- Columna izquierda: Únicamente Previsualización del Video -->
+    <!-- Columna izquierda: Previsualización del Video -->
     <div class="left-column">
       <section class="card preview-card">
         <div class="card-header">
           <h2>📺 Previsualización</h2>
           <div class="video-toolbar">
+            <button id="btnToggleEcoVideo" class="btn-ghost btn-xs hidden" type="button">👁️ Ver imagen</button>
             <button id="btnEcoMode" class="btn-ghost btn-xs irl-only" type="button">🔋 Modo Ahorro IRL: OFF</button>
           </div>
         </div>
 
         <div class="video-stage">
           <div id="videoPlaceholder" class="video-placeholder">Pega un enlace arriba para ver la previsualización</div>
+
+          <!-- Cartel cuando Modo Ahorro está activo y la imagen está oculta -->
+          <div id="ecoStandbyOverlay" class="eco-standby-box hidden">
+            <div class="eco-standby-text">
+              <strong>🔋 Modo Ahorro IRL activo</strong>
+              <span>Midiendo audio, video y señal cada segundo en segundo plano con consumo mínimo de datos.</span>
+            </div>
+            <button id="btnEcoPeekVideo" class="btn-primary btn-xs" type="button">👁️ Ver imagen ahora</button>
+          </div>
+
+          <!-- Ventana superpuesta en el video si se está reproduciendo un anuncio -->
+          <div id="adOverlayBanner" class="ad-overlay-banner hidden" role="status" aria-live="polite">
+            <div class="ad-overlay-badge">
+              <span>📢 ANUNCIO EN REPRODUCCIÓN</span>
+              <strong id="adOverlayTimer">00:01</strong>
+            </div>
+            <small>El bloqueo no pudo omitir este comercial · Alertas de imagen en pausa</small>
+          </div>
+
           <div id="videoContainer" class="video-grid hidden"></div>
         </div>
       </section>
