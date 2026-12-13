@@ -1,40 +1,68 @@
 export const STATUS = {
-  SIN_DATOS: 'SIN_DATOS',
+  OK: 'OK',
   CONECTANDO: 'CONECTANDO',
   ERROR: 'ERROR',
-  OK: 'OK'
+  SIN_DATOS: 'SIN_DATOS'
 };
 
-const STORAGE_KEYS = {
-  CONFIG: 'sp_config_v2',
-  KICK_IDS: 'sp_kick_chatrooms_v2',
-  YT_QUOTA: 'sp_yt_quota_v2'
-};
+const DEFAULT_WORKER_URL = 'https://streampulse-worker.angel-j-r-f-c.workers.dev';
+const CONFIG_STORAGE_KEY = 'streampulse_config_v2';
+const KICK_CHAT_MAP_KEY = 'streampulse_kick_chat_ids';
 
-export function loadConfig() {
+function loadConfig() {
+  const defaults = {
+    workerUrl: DEFAULT_WORKER_URL,
+    soundEnabled: true,
+    voiceEnabled: true,
+    criticalOnly: false,
+    twitchToken: ''
+  };
   try {
+    const saved = JSON.parse(localStorage.getItem(CONFIG_STORAGE_KEY) || '{}');
     return {
-      workerUrl: '',
-      ytApiKey: '',
-      voiceAlerts: true,
-      ntfyTopic: '',
-      tgToken: '',
-      tgChatId: '',
-      twitchToken: '',
-      ...JSON.parse(localStorage.getItem(STORAGE_KEYS.CONFIG) || '{}')
+      ...defaults,
+      ...saved,
+      workerUrl: DEFAULT_WORKER_URL
     };
   } catch {
-    return { workerUrl: '', ytApiKey: '', voiceAlerts: true, ntfyTopic: '', tgToken: '', tgChatId: '', twitchToken: '' };
+    return defaults;
   }
 }
 
+export const store = {
+  config: loadConfig(),
+  mode: 'studio',
+  ecoMode: false,
+  demoMode: false,
+  adActive: false,
+  audioMasterId: 'auto',
+  sources: new Map(),
+  diagnostics: new Map(),
+  markers: []
+};
+
 export function saveConfig(cfg) {
-  localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(cfg));
+  store.config = {
+    ...store.config,
+    ...cfg,
+    workerUrl: DEFAULT_WORKER_URL
+  };
+  try {
+    const { workerUrl: _ignored, ...userPrefs } = store.config;
+    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(userPrefs));
+  } catch { /* ignore */ }
+}
+
+export function setDiagnostic(key, info) {
+  store.diagnostics.set(key, {
+    ...info,
+    updatedAt: new Date().toLocaleTimeString('es-ES', { hour12: false })
+  });
 }
 
 export function getSavedKickChatId(slug) {
   try {
-    const map = JSON.parse(localStorage.getItem(STORAGE_KEYS.KICK_IDS) || '{}');
+    const map = JSON.parse(localStorage.getItem(KICK_CHAT_MAP_KEY) || '{}');
     return map[slug.toLowerCase()] || null;
   } catch {
     return null;
@@ -43,140 +71,82 @@ export function getSavedKickChatId(slug) {
 
 export function saveKickChatId(slug, chatroomId) {
   try {
-    const map = JSON.parse(localStorage.getItem(STORAGE_KEYS.KICK_IDS) || '{}');
+    const map = JSON.parse(localStorage.getItem(KICK_CHAT_MAP_KEY) || '{}');
     map[slug.toLowerCase()] = Number(chatroomId);
-    localStorage.setItem(STORAGE_KEYS.KICK_IDS, JSON.stringify(map));
+    localStorage.setItem(KICK_CHAT_MAP_KEY, JSON.stringify(map));
   } catch { /* ignore */ }
 }
 
-export function trackYtQuota(units) {
-  const today = new Date().toISOString().slice(0, 10);
-  let data = { date: today, used: 0 };
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.YT_QUOTA) || 'null');
-    if (raw && raw.date === today) data = raw;
-  } catch { /* ignore */ }
-  data.used += units;
-  localStorage.setItem(STORAGE_KEYS.YT_QUOTA, JSON.stringify(data));
-  return data;
-}
-
-export function getYtQuota() {
-  const today = new Date().toISOString().slice(0, 10);
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEYS.YT_QUOTA) || 'null');
-    if (raw && raw.date === today) return raw;
-  } catch { /* ignore */ }
-  return { date: today, used: 0 };
-}
-
-export const store = {
-  mode: window.innerWidth <= 768 ? 'irl' : 'studio',
-  ecoMode: false,
-  demoMode: false,
-  readOnlyRoom: false,
-  config: loadConfig(),
-  sources: new Map(), // id -> SourceState
-  diagnostics: new Map(), // key -> { name, status, lastResponse, errorCause, retryFn }
-  audioMasterId: 'auto',
-  adActive: false,
-  alertsMutedUntil: 0,
-  messages: [],
-  markers: []
-};
-
-export function parseStreamInputs(rawText) {
-  const tokens = rawText
-    .split(/[\s,;\n]+/)
+export function parseStreamInputs(raw) {
+  if (!raw || typeof raw !== 'string') return [];
+  const tokens = raw
+    .split(/[\s,\n]+/)
     .map((t) => t.trim())
     .filter(Boolean);
 
-  const parsed = [];
+  const items = [];
   const seen = new Set();
 
   for (const token of tokens) {
-    let urlStr = token;
-    if (!/^https?:\/\//i.test(urlStr)) {
-      urlStr = 'https://' + urlStr;
+    let parsed = null;
+
+    // 1. YouTube por ID de video (watch?v=, youtu.be/, /live/, /shorts/)
+    const ytIdMatch = token.match(/(?:youtube\.com\/(?:watch\?.*v=|live\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+    if (ytIdMatch) {
+      const videoId = ytIdMatch[1];
+      parsed = {
+        id: `youtube:${videoId}`,
+        platform: 'youtube',
+        slug: videoId,
+        videoId
+      };
     }
 
-    let url;
-    try {
-      url = new URL(urlStr);
-    } catch {
-      continue;
+    // 2. YouTube por @handle
+    if (!parsed) {
+      const ytHandleMatch = token.match(/(?:youtube\.com\/|^)(@[a-zA-Z0-9_.-]{2,40})/);
+      if (ytHandleMatch) {
+        const handle = ytHandleMatch[1];
+        parsed = {
+          id: `youtube:${handle.toLowerCase()}`,
+          platform: 'youtube',
+          slug: handle,
+          handle
+        };
+      }
     }
 
-    const host = url.hostname.replace(/^www\.|^m\./i, '').toLowerCase();
-    const parts = url.pathname.split('/').filter(Boolean);
+    // 3. Twitch
+    if (!parsed) {
+      const twMatch = token.match(/(?:twitch\.tv\/|^tw:)([a-zA-Z0-9_]{2,30})/i);
+      if (twMatch) {
+        const slug = twMatch[1].toLowerCase();
+        parsed = {
+          id: `twitch:${slug}`,
+          platform: 'twitch',
+          slug
+        };
+      }
+    }
 
-    if (host === 'twitch.tv' && parts[0]) {
-      const slug = parts[0].toLowerCase();
-      const key = `twitch:${slug}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        parsed.push({ id: key, platform: 'twitch', slug, rawUrl: token });
+    // 4. Kick
+    if (!parsed) {
+      const kcMatch = token.match(/(?:kick\.com\/|^kc:)([a-zA-Z0-9_-]{2,40})/i);
+      if (kcMatch) {
+        const slug = kcMatch[1].toLowerCase();
+        parsed = {
+          id: `kick:${slug}`,
+          platform: 'kick',
+          slug
+        };
       }
-    } else if (host === 'kick.com' && parts[0]) {
-      const slug = parts[0].toLowerCase();
-      const key = `kick:${slug}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        parsed.push({ id: key, platform: 'kick', slug, rawUrl: token });
-      }
-    } else if (host === 'youtube.com' || host === 'youtu.be') {
-      let videoId = null;
-      let handle = null;
+    }
 
-      if (host === 'youtu.be' && parts[0]) {
-        videoId = parts[0];
-      } else if (parts[0] === 'watch' && url.searchParams.get('v')) {
-        videoId = url.searchParams.get('v');
-      } else if (parts[0] === 'live' && parts[1]) {
-        videoId = parts[1];
-      } else if (parts[0] && parts[0].startsWith('@')) {
-        handle = parts[0];
-      }
-
-      if (videoId || handle) {
-        const slug = videoId || handle;
-        const key = `youtube:${slug}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          parsed.push({ id: key, platform: 'youtube', slug, videoId, handle, rawUrl: token });
-        }
-      }
+    if (parsed && !seen.has(parsed.id)) {
+      seen.add(parsed.id);
+      items.push(parsed);
     }
   }
 
-  return parsed;
-}
-
-export function setDiagnostic(key, entry) {
-  store.diagnostics.set(key, {
-    name: entry.name || key,
-    status: entry.status || STATUS.SIN_DATOS,
-    lastResponse: entry.lastResponse || 'Sin respuesta aún',
-    errorCause: entry.errorCause || '',
-    retryFn: entry.retryFn || null,
-    updatedAt: new Date().toLocaleTimeString('es-ES')
-  });
-}
-
-export function computeGlobalStatus() {
-  if (store.sources.size === 0) return STATUS.SIN_DATOS;
-  let hasError = false;
-  let hasConnecting = false;
-  let hasOk = false;
-
-  for (const src of store.sources.values()) {
-    if (src.status === STATUS.ERROR) hasError = true;
-    else if (src.status === STATUS.CONECTANDO) hasConnecting = true;
-    else if (src.status === STATUS.OK) hasOk = true;
-  }
-
-  if (hasError) return STATUS.ERROR;
-  if (hasConnecting) return STATUS.CONECTANDO;
-  if (hasOk) return STATUS.OK;
-  return STATUS.SIN_DATOS;
+  return items;
 }
