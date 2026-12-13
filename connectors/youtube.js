@@ -1,4 +1,5 @@
 import { STATUS, store, setDiagnostic } from '../state.js';
+import { SAFE_REGEX, sanitizeChatMessage, sanitizeText } from '../security.js';
 
 export class YouTubeConnector {
   constructor(source, callbacks) {
@@ -40,16 +41,22 @@ export class YouTubeConnector {
 
     try {
       const params = new URLSearchParams();
-      if (this.source.videoId) params.set('videoId', this.source.videoId);
-      else if (this.source.handle) params.set('handle', this.source.handle);
-      else params.set('handle', this.source.slug);
+      if (this.source.videoId && SAFE_REGEX.ytVideo.test(this.source.videoId)) {
+        params.set('videoId', this.source.videoId);
+      } else if (this.source.handle && SAFE_REGEX.ytHandle.test(this.source.handle)) {
+        params.set('handle', this.source.handle);
+      } else if (this.source.slug && SAFE_REGEX.ytHandle.test(this.source.slug)) {
+        params.set('handle', this.source.slug);
+      } else {
+        throw new Error('Identificador de YouTube inválido');
+      }
 
       const res = await fetch(`${base}/youtube/resolve?${params.toString()}`, {
         signal: AbortSignal.timeout(12000)
       });
       const data = await res.json();
 
-      if (!res.ok || data.noApiKey || data.error) {
+      if (!res.ok || data.noApiKey || data.degraded || data.error) {
         if (this.source.videoId) {
           this.enableEmbedFallback(isPoll, data?.error || 'Modo reproductor oficial');
           return;
@@ -57,12 +64,14 @@ export class YouTubeConnector {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
 
-      if (data.videoId) this.source.videoId = data.videoId;
+      if (data.videoId && SAFE_REGEX.ytVideo.test(data.videoId)) {
+        this.source.videoId = data.videoId;
+      }
       this.source.live = Boolean(data.live);
-      this.source.title = data.title || 'Directo en YouTube';
-      this.source.displayName = data.channelTitle || this.source.slug;
+      this.source.title = sanitizeText(data.title || 'Directo en YouTube', 140);
+      this.source.displayName = sanitizeText(data.channelTitle || this.source.slug, 60);
       this.source.viewers = typeof data.viewers === 'number' ? data.viewers : null;
-      this.source.startedAt = data.startedAt || null;
+      this.source.startedAt = typeof data.startedAt === 'number' ? data.startedAt : null;
       this.source.ytNoApiKey = false;
       this.source.status = STATUS.OK;
       this.source.errorCause = '';
@@ -78,7 +87,7 @@ export class YouTubeConnector {
         retryFn: () => this.resolveStream(false)
       });
 
-      if (data.activeLiveChatId && !this.chatTimer) {
+      if (data.activeLiveChatId && SAFE_REGEX.ytChat.test(data.activeLiveChatId) && !this.chatTimer) {
         this.liveChatId = data.activeLiveChatId;
         this.pollChat();
       }
@@ -88,7 +97,7 @@ export class YouTubeConnector {
         return;
       }
       this.source.status = STATUS.ERROR;
-      this.source.errorCause = `No se encontró directo activo en YouTube (${err.message})`;
+      this.source.errorCause = `No se encontró directo activo en YouTube (${sanitizeText(err.message, 80)})`;
       setDiagnostic(diagKey, {
         name: `YouTube (${this.source.slug})`,
         status: STATUS.ERROR,
@@ -110,14 +119,14 @@ export class YouTubeConnector {
     setDiagnostic(`${this.source.id}:api`, {
       name: `YouTube (${this.source.displayName || this.source.slug})`,
       status: STATUS.OK,
-      lastResponse: `Reproductor y chat oficial (${note})`,
+      lastResponse: `Reproductor y chat oficial (${sanitizeText(note, 80)})`,
       retryFn: () => this.resolveStream(false)
     });
     this.cb.onStateChange();
   }
 
   async pollChat() {
-    if (this.closed || !this.liveChatId) return;
+    if (this.closed || !this.liveChatId || !SAFE_REGEX.ytChat.test(this.liveChatId)) return;
     const base = this.getWorkerBase();
 
     try {
@@ -129,13 +138,13 @@ export class YouTubeConnector {
       });
       const data = await res.json();
 
-      if (!res.ok || data.noApiKey || data.error) {
-        this.enableEmbedFallback(false, data?.error || 'Cuota diaria alcanzada');
+      if (!res.ok || data.noApiKey || data.degraded || data.error) {
+        this.enableEmbedFallback(false, data?.error || 'Modo chat oficial');
         return;
       }
 
       const isFirstBatch = !this.pageToken;
-      if (data.nextPageToken) this.pageToken = data.nextPageToken;
+      if (typeof data.nextPageToken === 'string') this.pageToken = data.nextPageToken;
 
       const items = Array.isArray(data.items) ? data.items : [];
       const slice = isFirstBatch ? items.slice(-12) : items;
@@ -159,7 +168,7 @@ export class YouTubeConnector {
             ? '#38bdf8'
             : '#f87171';
 
-        this.cb.onChatMessage({
+        const safeMsg = sanitizeChatMessage({
           id: item.id,
           sourceId: this.source.id,
           platform: 'youtube',
@@ -170,9 +179,11 @@ export class YouTubeConnector {
           emotes: [],
           timestamp: snippet.publishedAt ? Date.parse(snippet.publishedAt) : Date.now()
         });
+
+        if (safeMsg) this.cb.onChatMessage(safeMsg);
       }
 
-      const waitMs = Math.max(5000, Number(data.pollingIntervalMillis) || 5000);
+      const waitMs = Math.max(6000, Number(data.pollingIntervalMillis) || 6000);
       this.chatTimer = setTimeout(() => this.pollChat(), waitMs);
     } catch {
       this.chatTimer = setTimeout(() => this.pollChat(), 8000);
