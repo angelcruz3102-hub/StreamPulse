@@ -9,6 +9,74 @@ function randomDeviceId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function buildTwitchMessageParts(rawText, emotesTag) {
+  const cleanText = String(rawText || '');
+  if (!emotesTag || typeof emotesTag !== 'string') {
+    return [{ type: 'text', value: cleanText }];
+  }
+
+  const chars = Array.from(cleanText);
+  const ranges = [];
+
+  for (const group of emotesTag.split('/')) {
+    const colonIdx = group.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const emoteId = group.slice(0, colonIdx).trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(emoteId)) continue;
+
+    for (const pos of group.slice(colonIdx + 1).split(',')) {
+      const [startStr, endStr] = pos.split('-');
+      const start = Number(startStr);
+      const end = Number(endStr);
+      if (
+        Number.isInteger(start) &&
+        Number.isInteger(end) &&
+        start >= 0 &&
+        end >= start &&
+        end < chars.length
+      ) {
+        ranges.push({ start, end, emoteId });
+      }
+    }
+  }
+
+  if (!ranges.length) {
+    return [{ type: 'text', value: cleanText }];
+  }
+
+  ranges.sort((a, b) => a.start - b.start);
+
+  const parts = [];
+  let cursor = 0;
+
+  for (const r of ranges) {
+    if (r.start < cursor) continue;
+    if (r.start > cursor) {
+      parts.push({ type: 'text', value: chars.slice(cursor, r.start).join('') });
+    }
+    const code = chars.slice(r.start, r.end + 1).join('');
+    parts.push({
+      type: 'emote',
+      url: `https://static-cdn.jtvnw.net/emoticons/v2/${encodeURIComponent(r.emoteId)}/default/dark/1.0`,
+      code: code || 'emote'
+    });
+    cursor = r.end + 1;
+  }
+
+  if (cursor < chars.length) {
+    parts.push({ type: 'text', value: chars.slice(cursor).join('') });
+  }
+
+  return parts.length ? parts : [{ type: 'text', value: cleanText }];
+}
+
+function detectTwitchRole(badgesTag) {
+  const raw = String(badgesTag || '').toLowerCase();
+  if (raw.includes('broadcaster/')) return 'broadcaster';
+  if (raw.includes('moderator/')) return 'moderator';
+  return null;
+}
+
 export class TwitchConnector {
   constructor(source, callbacks) {
     this.source = source;
@@ -348,7 +416,7 @@ export class TwitchConnector {
       const username = tags['display-name'] || login;
       const color = tags['color'] || '#a855f7';
 
-      return sanitizeChatMessage({
+      const baseMsg = sanitizeChatMessage({
         id: tags['id'] || `${Date.now()}-${Math.random()}`,
         sourceId: this.source.id,
         platform: 'twitch',
@@ -359,6 +427,11 @@ export class TwitchConnector {
         emotes: [],
         timestamp: Date.now()
       });
+
+      if (!baseMsg) return null;
+      baseMsg.parts = buildTwitchMessageParts(text, tags['emotes']);
+      baseMsg.role = detectTwitchRole(tags['badges']);
+      return baseMsg;
     } catch {
       return null;
     }
