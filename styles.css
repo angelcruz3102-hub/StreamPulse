@@ -40,6 +40,10 @@ body {
   display: none !important;
 }
 
+body:not(.irl-mode) .irl-only {
+  display: none !important;
+}
+
 /* Banners y Toasts de Alerta */
 .top-banner {
   padding: 8px 16px;
@@ -225,6 +229,10 @@ select:focus-visible {
 .btn-primary:hover {
   filter: brightness(1.08);
 }
+.btn-primary.active {
+  background: var(--red);
+  color: #fff;
+}
 
 .btn-ghost {
   min-height: 36px;
@@ -247,7 +255,7 @@ select:focus-visible {
 
 .btn-xs {
   min-height: 30px;
-  padding: 2px 9px;
+  padding: 2px 10px;
   font-size: 0.76rem;
   border-radius: 7px;
 }
@@ -448,14 +456,14 @@ select:focus-visible {
 }
 .audio-source-row select {
   flex: 1;
-  min-width: 180px;
-  min-height: 36px;
+  min-width: 140px;
+  min-height: 34px;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0 10px;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
 }
 
 .audio-metrics-row {
@@ -531,7 +539,7 @@ select:focus-visible {
   background: #04060b;
   border: 1px solid var(--border);
   border-radius: 10px;
-  min-height: 180px;
+  min-height: 200px;
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -852,8 +860,7 @@ select:focus-visible {
    ========================================================= */
 body.irl-mode {
   background: #000000;
-  height: 100dvh;
-  overflow: hidden;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
 }
@@ -871,7 +878,7 @@ body.irl-mode .connect-row input,
 body.irl-mode .btn-primary,
 body.irl-mode .mode-btn,
 body.irl-mode .btn-ghost {
-  min-height: 48px;
+  min-height: 46px;
 }
 body.irl-mode .dashboard-grid {
   flex: 1;
@@ -879,12 +886,10 @@ body.irl-mode .dashboard-grid {
   flex-direction: column;
   gap: 8px;
   padding: 8px 10px;
-  overflow: hidden;
   width: 100%;
 }
 body.irl-mode .left-column {
   gap: 8px;
-  flex-shrink: 0;
 }
 body.irl-mode .card {
   padding: 9px 11px;
@@ -897,7 +902,6 @@ body.irl-mode .platform-list {
 }
 body.irl-mode .platform-title,
 body.irl-mode .platform-stats,
-body.irl-mode .audio-source-row,
 body.irl-mode .meter-scale,
 body.irl-mode .video-metrics-grid,
 body.irl-mode .markers-bar,
@@ -905,22 +909,24 @@ body.irl-mode .markers-list {
   display: none;
 }
 body.irl-mode .video-stage {
-  min-height: 82px;
-  max-height: 115px;
+  min-height: 195px;
+  max-height: 250px;
+}
+body.irl-mode .video-grid {
+  padding: 4px;
+}
+body.irl-mode .video-grid video,
+body.irl-mode .video-grid iframe {
+  aspect-ratio: 16 / 9;
+  max-height: 235px;
 }
 body.irl-mode.eco-active .video-stage {
   display: none;
 }
 body.irl-mode .chat-column {
   flex: 1;
-  min-height: 0;
+  min-height: 260px;
   height: auto;
-}
-body.irl-mode .chat-feed {
-  overflow: hidden;
-}
-body.irl-mode .chat-feed .chat-line:nth-child(n + 5) {
-  display: none;
 }
 body.irl-mode .chat-emote {
   height: 18px;
