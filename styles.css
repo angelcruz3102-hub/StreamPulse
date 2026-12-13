@@ -1175,3 +1175,94 @@ body.irl-mode .meter-scale,
 body.irl-mode .video-metrics-grid {
   display: grid;
 }
+/* =========================================================
+   MODO AHORRO EN SEGUNDO PLANO & VENTANA DE ANUNCIO EN VIDEO
+   ========================================================= */
+.drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Mantiene el <video> decodificando audio/métricas en segundo plano sin gastar datos ni mostrar imagen */
+body.eco-active:not(.eco-peek) .video-stage {
+  display: grid !important;
+  min-height: 92px;
+  max-height: none;
+}
+
+body.eco-active:not(.eco-peek) .video-grid {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  opacity: 0.01;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.eco-standby-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px dashed rgba(16, 185, 129, 0.45);
+  border-radius: 10px;
+}
+
+.eco-standby-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.78rem;
+}
+
+.eco-standby-text strong {
+  color: #6ee7b7;
+  font-size: 0.84rem;
+}
+
+.eco-standby-text span {
+  color: var(--muted);
+}
+
+/* Ventana superpuesta directamente en el video cuando se reproduce un anuncio */
+.ad-overlay-banner {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 20;
+  background: rgba(180, 83, 9, 0.95);
+  border: 2px solid #fbbf24;
+  color: #ffffff;
+  border-radius: 10px;
+  padding: 8px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.ad-overlay-badge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.84rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.ad-overlay-badge strong {
+  background: rgba(0, 0, 0, 0.35);
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ad-overlay-banner small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: #fef3c7;
+}
