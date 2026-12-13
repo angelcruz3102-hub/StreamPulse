@@ -661,7 +661,7 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
-/* Chat y Radar */
+/* Chat Unificado Propio y Radar */
 .chat-column {
   display: flex;
   flex-direction: column;
@@ -715,17 +715,6 @@ select:focus-visible {
   color: var(--text);
 }
 
-.yt-embed-chat {
-  margin-bottom: 8px;
-}
-.yt-embed-chat iframe {
-  width: 100%;
-  height: 240px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  display: block;
-}
-
 .chat-feed {
   flex: 1;
   overflow-y: auto;
@@ -740,8 +729,43 @@ select:focus-visible {
   border: 1px solid rgba(42, 55, 80, 0.55);
   padding: 6px 9px;
   border-radius: 7px;
+  line-height: 1.5;
   word-break: break-word;
 }
+.chat-emote {
+  height: 22px;
+  width: auto;
+  vertical-align: middle;
+  margin: 0 2px;
+  display: inline-block;
+}
+.role-badge {
+  display: inline-block;
+  font-size: 0.62rem;
+  font-weight: 900;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-right: 5px;
+  vertical-align: middle;
+  letter-spacing: 0.03em;
+}
+.role-badge.host {
+  background: rgba(250, 204, 21, 0.22);
+  color: #fde047;
+}
+.role-badge.mod {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+.chat-system-note {
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(59, 130, 246, 0.4);
+  color: #bfdbfe;
+  font-size: 0.78rem;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+
 .plat-mini {
   display: inline-block;
   font-size: 0.65rem;
@@ -897,6 +921,9 @@ body.irl-mode .chat-feed {
 }
 body.irl-mode .chat-feed .chat-line:nth-child(n + 5) {
   display: none;
+}
+body.irl-mode .chat-emote {
+  height: 18px;
 }
 
 @media (max-width: 900px) {
