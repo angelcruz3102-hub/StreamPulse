@@ -1,10 +1,12 @@
+import { sanitizeText } from './security.js';
+
 const WINDOW_MS = 45000;
 
 const SONG_RE = /\b(pon|ponme|play|cancion|tema|musica|rolon|pide|escuchar)\b/;
 const QUESTION_START_RE = /^(que|como|cuando|donde|quien|quienes|por que|porque|cual|cuales|cuanto|cuantos|a que hora)\b/;
 
 export function normalizeText(text) {
-  return String(text || '')
+  return sanitizeText(text, 500)
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -51,7 +53,7 @@ function classifyTopic(normText, rawText) {
 
 export class ChatRadar {
   constructor() {
-    this.events = []; // { userId, rawText, normText, timestamp }
+    this.events = [];
     this.previousCounts = new Map();
     this.pinnedKeys = new Set();
     this.hiddenKeys = new Set();
@@ -59,13 +61,17 @@ export class ChatRadar {
   }
 
   ingest(msg) {
-    const normText = normalizeText(msg.text);
-    if (!normText) return;
+    if (!msg || typeof msg !== 'object') return;
+    const rawClean = sanitizeText(msg.text, 500);
+    const normText = normalizeText(rawClean);
+    const userId = sanitizeText(msg.userId || 'anon', 80);
+    if (!normText || !userId) return;
+
     this.events.push({
-      userId: msg.userId,
-      rawText: msg.text.trim(),
+      userId,
+      rawText: rawClean,
       normText,
-      timestamp: msg.timestamp || Date.now()
+      timestamp: typeof msg.timestamp === 'number' ? msg.timestamp : Date.now()
     });
     this.prune();
   }
@@ -78,13 +84,17 @@ export class ChatRadar {
   }
 
   pin(key) {
-    if (this.pinnedKeys.has(key)) this.pinnedKeys.delete(key);
-    else this.pinnedKeys.add(key);
+    const safeKey = sanitizeText(key, 120);
+    if (!safeKey) return;
+    if (this.pinnedKeys.has(safeKey)) this.pinnedKeys.delete(safeKey);
+    else this.pinnedKeys.add(safeKey);
   }
 
   hide(key) {
-    this.hiddenKeys.add(key);
-    this.pinnedKeys.delete(key);
+    const safeKey = sanitizeText(key, 120);
+    if (!safeKey) return;
+    this.hiddenKeys.add(safeKey);
+    this.pinnedKeys.delete(safeKey);
   }
 
   getStats() {
@@ -137,7 +147,9 @@ export class ChatRadar {
       results.push({
         key: cl.key,
         text: cl.sample,
+        label: cl.sample,
         usersCount: count,
+        count,
         category: classifyTopic(cl.norm, cl.sample),
         trend,
         pinned: isPinned
