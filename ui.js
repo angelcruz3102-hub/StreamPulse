@@ -218,6 +218,7 @@ export class UIController {
       }
     }
 
+    // Tarjetas adaptativas por capacidades reales (Fase 3)
     if (listEl) {
       if (sources.length === 0) {
         listEl.replaceChildren(
@@ -227,8 +228,21 @@ export class UIController {
         const cards = sources.map((s) => {
           const vm = sourceViewModel(s);
           const badgeCls = vm.status === STATUS.OK ? 'badge-ok' : vm.status === STATUS.ERROR ? 'badge-crit' : 'badge-warn';
-          const fpsText = vm.fps ? `${vm.fps} fps` : '—';
-          const viewersText = typeof vm.viewers === 'number' ? vm.viewers.toLocaleString('es-ES') : '—';
+
+          const statBoxes = [];
+          if (vm.capabilities.viewers) {
+            statBoxes.push(h('div', null, h('span', null, 'Viewers'), h('strong', null, vm.viewers.toLocaleString('es-ES'))));
+          }
+          if (vm.capabilities.uptime) {
+            statBoxes.push(h('div', null, h('span', null, 'Tiempo'), h('strong', null, formatDuration(vm.startedAt))));
+          }
+          if (vm.capabilities.fps) {
+            statBoxes.push(h('div', null, h('span', null, 'FPS'), h('strong', null, `${vm.fps} fps`)));
+          } else {
+            statBoxes.push(
+              h('div', null, h('span', null, 'Señal'), h('strong', null, vm.capabilities.hls ? 'HLS Directo' : 'Embed Oficial'))
+            );
+          }
 
           return h(
             'div',
@@ -240,14 +254,8 @@ export class UIController {
               h('strong', null, vm.displayName),
               h('span', { className: `badge ${badgeCls}` }, vm.status)
             ),
-            h('div', { className: 'platform-title' }, vm.title || 'Conectando con el directo...'),
-            h(
-              'div',
-              { className: 'platform-stats' },
-              h('div', null, h('span', null, 'Viewers'), h('strong', null, viewersText)),
-              h('div', null, h('span', null, 'Tiempo'), h('strong', null, formatDuration(vm.startedAt))),
-              h('div', null, h('span', null, 'Red / FPS'), h('strong', null, fpsText))
-            ),
+            vm.title ? h('div', { className: 'platform-title' }, vm.title) : null,
+            h('div', { className: 'platform-stats' }, ...statBoxes),
             vm.errorCause ? h('div', { className: 'platform-error' }, vm.errorCause) : null
           );
         });
@@ -339,15 +347,18 @@ export class UIController {
           ? 'Pantalla negra'
           : 'Fluida OK';
     }
-    if ($('videoFpsState')) {
-      $('videoFpsState').textContent = metrics?.fps
-        ? `${metrics.fps} fps (${metrics.droppedFrames || 0} drop)`
-        : '—';
+
+    const hasFps = typeof metrics?.fps === 'number';
+    const hasBitrate = typeof metrics?.bitrateKbps === 'number';
+
+    if ($('metricBoxFps')) $('metricBoxFps').classList.toggle('hidden', !hasFps);
+    if ($('metricBoxBitrate')) $('metricBoxBitrate').classList.toggle('hidden', !hasBitrate);
+
+    if ($('videoFpsState') && hasFps) {
+      $('videoFpsState').textContent = `${metrics.fps} fps (${metrics.droppedFrames || 0} drop)`;
     }
-    if ($('videoBitrateState')) {
-      $('videoBitrateState').textContent = metrics?.bitrateKbps
-        ? `${metrics.bitrateKbps} kbps · ${metrics.latencySec ?? '—'}s`
-        : '—';
+    if ($('videoBitrateState') && hasBitrate) {
+      $('videoBitrateState').textContent = `${metrics.bitrateKbps} kbps · ${metrics.latencySec ?? '—'}s`;
     }
     if ($('videoHypeState')) {
       $('videoHypeState').textContent = typeof hypeScore === 'number' ? `${hypeScore}/100` : '—';
