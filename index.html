@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#090d16" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net https://files.kick.com https://i.ytimg.com https://yt3.ggpht.com; connect-src 'self' https://streampulse-worker.angel-j-r-f-c.workers.dev https://gql.twitch.tv wss://irc-ws.chat.twitch.tv https://*.ttvnw.net https://kick.com https://api.kick.com wss://ws-us2.pusher.com https://ntfy.sh https://*.peerjs.com wss://*.peerjs.com; frame-src https://player.twitch.tv https://player.kick.com https://kick.com https://www.youtube.com https://www.youtube-nocookie.com; media-src 'self' blob: https://*.ttvnw.net https://*.kick.com https://*.live-video.net; object-src 'none'; base-uri 'self'"
+    content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net https://files.kick.com https://i.ytimg.com https://yt3.ggpht.com; connect-src 'self' https://streampulse-worker.angel-j-r-f-c.workers.dev https://gql.twitch.tv wss://irc-ws.chat.twitch.tv https://*.ttvnw.net https://kick.com https://api.kick.com wss://ws-us2.pusher.com https://ntfy.sh https://*.peerjs.com wss://*.peerjs.com; frame-src https://player.twitch.tv https://player.kick.com https://www.youtube.com https://www.youtube-nocookie.com; media-src 'self' blob: https://*.ttvnw.net https://*.kick.com https://*.live-video.net; object-src 'none'; base-uri 'self'"
   />
   <title>StreamPulse — Copiloto de Directos Multiplataforma</title>
   <link rel="manifest" href="./manifest.webmanifest" />
@@ -146,7 +146,7 @@
       </section>
     </div>
 
-    <!-- Columna derecha: Chat unificado y Radar -->
+    <!-- Columna derecha: Chat unificado propio y Radar -->
     <aside class="chat-column card">
       <div class="card-header">
         <h2>💬 Chat & Radar en Vivo</h2>
@@ -171,7 +171,6 @@
         </div>
       </div>
 
-      <div id="ytEmbedChatBox" class="yt-embed-chat hidden"></div>
       <div id="chatFeed" class="chat-feed">
         <p class="empty-msg">Los mensajes de Twitch, Kick y YouTube aparecerán aquí unificados.</p>
       </div>
