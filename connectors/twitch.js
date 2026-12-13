@@ -1,15 +1,12 @@
 import { STATUS, store, setDiagnostic } from '../state.js';
+import { SAFE_REGEX, sanitizeChatMessage, sanitizeText } from '../security.js';
 
 const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 const TWITCH_IRC_WS = 'wss://irc-ws.chat.twitch.tv:443';
 
 function randomDeviceId() {
-  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  let id = '';
-  for (let i = 0; i < 32; i++) {
-    id += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return id;
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export class TwitchConnector {
@@ -29,6 +26,15 @@ export class TwitchConnector {
 
   async start() {
     this.closed = false;
+    const slug = String(this.source.slug || '').toLowerCase();
+    if (!SAFE_REGEX.twitch.test(slug)) {
+      this.source.status = STATUS.ERROR;
+      this.source.errorCause = 'Canal de Twitch no válido';
+      this.cb.onStateChange();
+      return;
+    }
+
+    this.source.slug = slug;
     this.source.status = STATUS.CONECTANDO;
     this.cb.onStateChange();
 
@@ -53,6 +59,7 @@ export class TwitchConnector {
 
   async resolveStream(isPoll = false) {
     const slug = this.source.slug;
+    if (!SAFE_REGEX.twitch.test(slug)) return;
     const apiDiagKey = `${this.source.id}:api`;
 
     try {
@@ -93,13 +100,16 @@ export class TwitchConnector {
       }
 
       this.apiOk = true;
-      this.broadcasterId = user.id;
-      this.source.displayName = user.displayName || slug;
+      this.broadcasterId = sanitizeText(user.id, 40);
+      this.source.displayName = sanitizeText(user.displayName || slug, 60);
 
       if (user.stream) {
         this.source.live = true;
-        this.source.title = user.stream.title || user.broadcastSettings?.title || 'En vivo en Twitch';
-        this.source.viewers = Number(user.stream.viewersCount) || 0;
+        this.source.title = sanitizeText(
+          user.stream.title || user.broadcastSettings?.title || 'En vivo en Twitch',
+          140
+        );
+        this.source.viewers = Math.max(0, Number(user.stream.viewersCount) || 0);
         this.source.startedAt = user.stream.createdAt ? Date.parse(user.stream.createdAt) : Date.now();
         this.source.status = STATUS.OK;
         this.source.errorCause = '';
@@ -118,7 +128,7 @@ export class TwitchConnector {
       } else {
         this.source.live = false;
         this.source.viewers = 0;
-        this.source.title = user.broadcastSettings?.title || 'Canal offline';
+        this.source.title = sanitizeText(user.broadcastSettings?.title || 'Canal offline', 140);
         this.source.status = STATUS.OK;
         this.source.errorCause = '';
 
@@ -132,7 +142,7 @@ export class TwitchConnector {
     } catch (err) {
       if (!this.apiOk) {
         this.source.status = STATUS.ERROR;
-        this.source.errorCause = `Error Twitch API: ${err.message}`;
+        this.source.errorCause = `Error Twitch API: ${sanitizeText(err.message, 80)}`;
       }
       setDiagnostic(apiDiagKey, {
         name: `Twitch API (${slug})`,
@@ -146,10 +156,10 @@ export class TwitchConnector {
   }
 
   async fetchHlsUrl(slug) {
+    if (!SAFE_REGEX.twitch.test(slug)) return;
     const hlsDiagKey = `${this.source.id}:hls`;
     let tokenData = null;
 
-    // 1. Intentar vía Cloudflare Worker si está configurado
     if (store.config.workerUrl) {
       try {
         const base = store.config.workerUrl.replace(/\/$/, '');
@@ -165,7 +175,6 @@ export class TwitchConnector {
       } catch { /* fallback directo */ }
     }
 
-    // 2. Fallback directo a GQL con playerType: "embed" y Device-ID
     if (!tokenData) {
       try {
         const res = await fetch('https://gql.twitch.tv/gql', {
@@ -199,8 +208,8 @@ export class TwitchConnector {
         p: String(p),
         player: 'twitchweb',
         segment_preference: '4',
-        sig: tokenData.signature,
-        token: tokenData.value
+        sig: String(tokenData.signature),
+        token: String(tokenData.value)
       });
       this.source.playbackUrl = `https://usher.ttvnw.net/api/channel/hls/${encodeURIComponent(slug)}.m3u8?${params.toString()}`;
       setDiagnostic(hlsDiagKey, {
@@ -227,6 +236,7 @@ export class TwitchConnector {
     }
 
     const slug = this.source.slug;
+    if (!SAFE_REGEX.twitch.test(slug)) return;
     const diagKey = `${this.source.id}:chat`;
     this.source.chatStatus = STATUS.CONECTANDO;
     this.cb.onStateChange();
@@ -338,7 +348,7 @@ export class TwitchConnector {
       const username = tags['display-name'] || login;
       const color = tags['color'] || '#a855f7';
 
-      return {
+      return sanitizeChatMessage({
         id: tags['id'] || `${Date.now()}-${Math.random()}`,
         sourceId: this.source.id,
         platform: 'twitch',
@@ -348,7 +358,7 @@ export class TwitchConnector {
         text,
         emotes: [],
         timestamp: Date.now()
-      };
+      });
     } catch {
       return null;
     }
