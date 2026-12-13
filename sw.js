@@ -1,4 +1,4 @@
-const CACHE_NAME = 'streampulse-shell-v2.3.0';
+const CACHE_NAME = 'streampulse-shell-v2.4.0';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -39,7 +39,6 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
-  // Solo cachear recursos propios del mismo origen; nunca Worker ni terceros
   if (url.origin !== self.location.origin) return;
   if (url.pathname.endsWith('.m3u8') || url.pathname.endsWith('.ts')) return;
 
