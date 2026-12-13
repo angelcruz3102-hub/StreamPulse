@@ -44,10 +44,13 @@ const hype = new HypeEngine((label) => addMarker(label, true));
 
 const audioEngine = new AudioEngine(
   (metrics) => {
-    ui.renderAudioMetrics(metrics);
-    if (typeof metrics.rmsDb === 'number') hype.recordLoudness(metrics.rmsDb);
+    if (!periodicAudio.isActive()) {
+      ui.renderAudioMetrics(metrics);
+      if (typeof metrics.rmsDb === 'number') hype.recordLoudness(metrics.rmsDb);
+    }
   },
   (sourceId, code, spoken) => {
+    if (periodicAudio.isActive()) return;
     const src = store.sources.get(sourceId);
     const name = src ? src.platform.toUpperCase() : 'Stream';
     alerts.trigger(
@@ -58,6 +61,219 @@ const audioEngine = new AudioEngine(
     );
   }
 );
+
+/**
+ * Analizador periódico de audio (cada 5 s, 10 s o 1 min)
+ * Toma ventanas de grabación/muestreo de 2.5 s de la pestaña/sistema o micrófono
+ * para detectar silencio, nivel de voz, saturación e interferencia sin depender de APIs externas.
+ */
+class PeriodicAudioSampler {
+  constructor() {
+    this.stream = null;
+    this.ctx = null;
+    this.analyser = null;
+    this.timer = null;
+    this.intervalMs = 10000;
+    this.modeLabel = '';
+  }
+
+  isActive() {
+    return Boolean(this.stream && this.analyser);
+  }
+
+  setIntervalMs(ms) {
+    const allowed = [5000, 10000, 60000];
+    this.intervalMs = allowed.includes(Number(ms)) ? Number(ms) : 10000;
+    if (this.isActive()) {
+      this.scheduleLoop();
+    }
+  }
+
+  async toggleCapture() {
+    if (this.isActive()) {
+      this.stop();
+      return false;
+    }
+
+    let mediaStream = null;
+    let label = 'Pestaña / Sistema';
+
+    // 1. Intentar captura de audio de pestaña/sistema
+    if (navigator.mediaDevices?.getDisplayMedia) {
+      try {
+        const displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true
+        });
+        // Detener pista de video para ahorrar batería y CPU; conservar solo audio
+        for (const vTrack of displayStream.getVideoTracks()) {
+          vTrack.stop();
+        }
+        if (displayStream.getAudioTracks().length > 0) {
+          mediaStream = displayStream;
+        }
+      } catch {
+        // En móvil/Android puede no estar disponible; pasar a micrófono sin filtros
+      }
+    }
+
+    // 2. Respaldo: micrófono sin cancelación de ruido para monitoreo real
+    if (!mediaStream && navigator.mediaDevices?.getUserMedia) {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+      });
+      label = 'Micrófono / Ambiente';
+    }
+
+    if (!mediaStream) {
+      throw new Error('Tu navegador no permitió capturar audio');
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    this.ctx = new AudioCtx();
+    const sourceNode = this.ctx.createMediaStreamSource(mediaStream);
+    this.analyser = this.ctx.createAnalyser();
+    this.analyser.fftSize = 2048;
+    this.analyser.smoothingTimeConstant = 0.25;
+    sourceNode.connect(this.analyser);
+
+    this.stream = mediaStream;
+    this.modeLabel = label;
+
+    for (const track of mediaStream.getAudioTracks()) {
+      track.onended = () => this.stop();
+    }
+
+    this.runSampleWindow();
+    this.scheduleLoop();
+    return true;
+  }
+
+  scheduleLoop() {
+    clearInterval(this.timer);
+    this.timer = setInterval(() => {
+      if (this.isActive()) this.runSampleWindow();
+    }, this.intervalMs);
+  }
+
+  runSampleWindow() {
+    if (!this.isActive()) return;
+    const timeBuf = new Float32Array(this.analyser.fftSize);
+    const freqBuf = new Uint8Array(this.analyser.frequencyBinCount);
+    const sampleRate = this.ctx?.sampleRate || 48000;
+
+    let ticks = 0;
+    const maxTicks = 12; // ~2.4 segundos de ventana de grabación/análisis
+    let sumSqTotal = 0;
+    let totalSamples = 0;
+    let maxPeak = 0;
+    let clippedSamples = 0;
+    const frameRmsList = [];
+    let humEnergySum = 0;
+    let totalSpectrumSum = 0;
+
+    const sampleTick = () => {
+      if (!this.isActive()) return;
+      this.analyser.getFloatTimeDomainData(timeBuf);
+      this.analyser.getByteFrequencyData(freqBuf);
+
+      let frameSq = 0;
+      for (let i = 0; i < timeBuf.length; i++) {
+        const s = timeBuf[i];
+        const abs = Math.abs(s);
+        frameSq += s * s;
+        sumSqTotal += s * s;
+        if (abs > maxPeak) maxPeak = abs;
+        if (abs >= 0.985) clippedSamples++;
+      }
+      totalSamples += timeBuf.length;
+      const frameRms = Math.sqrt(frameSq / timeBuf.length);
+      frameRmsList.push(frameRms > 1e-6 ? 20 * Math.log10(frameRms) : -60);
+
+      // Revisar zumbido eléctrico / interferencia en banda 45-130 Hz
+      const binHz = sampleRate / this.analyser.fftSize;
+      for (let b = 1; b < freqBuf.length; b++) {
+        const hz = b * binHz;
+        const val = freqBuf[b];
+        totalSpectrumSum += val;
+        if (hz >= 45 && hz <= 130) {
+          humEnergySum += val;
+        }
+      }
+
+      ticks++;
+      if (ticks < maxTicks) {
+        setTimeout(sampleTick, 200);
+        return;
+      }
+
+      const globalRms = totalSamples > 0 ? Math.sqrt(sumSqTotal / totalSamples) : 0;
+      const rmsDb = Math.max(-60, Math.min(0, globalRms > 1e-6 ? 20 * Math.log10(globalRms) : -60));
+      const peakDb = Math.max(-60, Math.min(0, maxPeak > 1e-6 ? 20 * Math.log10(maxPeak) : -60));
+
+      frameRmsList.sort((a, b) => a - b);
+      const noiseFloorDb = frameRmsList[Math.floor(frameRmsList.length * 0.2)] ?? -60;
+
+      const muted = rmsDb < -52;
+      const clipping = peakDb >= -1.0 || clippedSamples > 15;
+      const humRatio = totalSpectrumSum > 0 ? humEnergySum / totalSpectrumSum : 0;
+      const noisy = !muted && (noiseFloorDb > -32 || humRatio > 0.42);
+      const lowVoice = !muted && rmsDb < -28;
+      const voiceLabel = muted ? 'Sin voz' : lowVoice ? 'Bajo' : rmsDb > -9 ? 'Muy alto' : 'Óptimo';
+
+      const status = muted || clipping || noisy || lowVoice ? STATUS.ALERTA : STATUS.OK;
+
+      ui.renderAudioMetrics({
+        status,
+        rmsDb,
+        peakDb,
+        noiseFloorDb,
+        muted,
+        lowVoice,
+        voiceLabel,
+        clipping,
+        noisy,
+        sourceNote: `${this.modeLabel} · cada ${this.intervalMs / 1000}s`
+      });
+
+      if (typeof rmsDb === 'number') hype.recordLoudness(rmsDb);
+
+      if (muted) {
+        alerts.trigger('AUDIO', 'AUDIO_MUTED', 'Silencio detectado en el análisis periódico de audio.', 'critical');
+      } else if (clipping) {
+        alerts.trigger('AUDIO', 'AUDIO_CLIPPING', 'Saturación de audio detectada en la muestra.', 'critical');
+      } else if (noisy) {
+        alerts.trigger('AUDIO', 'AUDIO_NOISE', 'Interferencia o ruido de fondo elevado en el audio.', 'warning');
+      }
+    };
+
+    sampleTick();
+  }
+
+  stop() {
+    clearInterval(this.timer);
+    this.timer = null;
+    if (this.stream) {
+      for (const t of this.stream.getTracks()) {
+        try { t.stop(); } catch { /* ignore */ }
+      }
+      this.stream = null;
+    }
+    if (this.ctx) {
+      try { this.ctx.close(); } catch { /* ignore */ }
+      this.ctx = null;
+    }
+    this.analyser = null;
+    ui.setAudioCaptureActive(false);
+    ui.renderAudioMetrics({ status: STATUS.SIN_DATOS, note: 'LISTO PARA MUESTREO' });
+  }
+}
+
+const periodicAudio = new PeriodicAudioSampler();
 
 const videoEngine = new VideoEngine(
   (sourceId, metrics) => {
@@ -75,6 +291,29 @@ const videoEngine = new VideoEngine(
     alerts.trigger(name, code, `${name} ${spoken}`, 'critical');
   }
 );
+
+// Comprobación periódica de señal y estabilidad cada 10 segundos
+setInterval(() => {
+  if (store.sources.size === 0) return;
+  const sources = [...store.sources.values()];
+  const active = sources[0];
+  const latency = active?.lastLatencyMs;
+  const isHealthy = active?.status === STATUS.OK;
+
+  ui.renderVideoSummary(
+    {
+      ...(active?.videoMetrics || {}),
+      signalLabel: !isHealthy
+        ? 'Corte / Error'
+        : typeof latency === 'number'
+          ? latency > 2500
+            ? `Lenta (${latency} ms)`
+            : `Estable (${latency} ms)`
+          : 'Activa OK'
+    },
+    hype.score
+  );
+}, 10000);
 
 const room = new ModeratorRoom((snapshot) => {
   const banner = document.getElementById('modeBanner');
@@ -112,6 +351,23 @@ const ui = new UIController({
       audioEngine.selectSource(val);
     }
   },
+  onToggleAudioCapture: async () => {
+    try {
+      const active = await periodicAudio.toggleCapture();
+      ui.setAudioCaptureActive(active);
+      if (active) {
+        ui.flashAlert('info', `Analizando audio cada ${periodicAudio.intervalMs / 1000}s (${periodicAudio.modeLabel})`);
+      }
+    } catch (err) {
+      ui.flashAlert('warning', sanitizeText(err.message || 'No se pudo iniciar el muestreo de audio', 100));
+    }
+  },
+  onChangeAudioInterval: (ms) => {
+    periodicAudio.setIntervalMs(ms);
+    if (periodicAudio.isActive()) {
+      ui.flashAlert('info', `Intervalo de análisis cambiado a cada ${Number(ms) / 1000}s`);
+    }
+  },
   onToggleEco: () => {
     store.ecoMode = !store.ecoMode;
     document.body.classList.toggle('eco-active', store.ecoMode);
@@ -128,7 +384,6 @@ const ui = new UIController({
       if (btn) btn.textContent = '🔊';
     }, 300000);
   },
-  onManualMarker: () => addMarker('Marca manual', false),
   onExport: (fmt) => exportMarkers(fmt),
   onCreateRoom: async () => {
     try {
@@ -192,6 +447,7 @@ function connectFromText(raw) {
       viewers: null,
       startedAt: null,
       playbackUrl: null,
+      lastLatencyMs: null,
       errorCause: '',
       videoMetrics: null
     };
@@ -239,10 +495,10 @@ function mountPlayerForSource(src) {
       }
     }
 
-    if (!src.playbackUrl && !audioEngine.activeSourceId) {
+    if (!src.playbackUrl && !audioEngine.activeSourceId && !periodicAudio.isActive()) {
       ui.renderAudioMetrics({
         status: STATUS.SIN_DATOS,
-        note: 'SOLO VIDEO EMBED'
+        note: 'LISTO PARA MUESTREO'
       });
     }
   } else if (src.platform === 'twitch') {
@@ -258,10 +514,10 @@ function mountPlayerForSource(src) {
       }
     }
 
-    if (!src.playbackUrl && !audioEngine.activeSourceId) {
+    if (!src.playbackUrl && !audioEngine.activeSourceId && !periodicAudio.isActive()) {
       ui.renderAudioMetrics({
         status: STATUS.SIN_DATOS,
-        note: 'SOLO VIDEO EMBED'
+        note: 'LISTO PARA MUESTREO'
       });
     }
   } else if (src.playbackUrl) {
@@ -278,6 +534,8 @@ function removeSource(id) {
   if (conn) conn.stop();
   connectors.delete(id);
   store.sources.delete(id);
+  radar.removeSource(id);
+
   if (store.diagnostics) {
     for (const key of [...store.diagnostics.keys()]) {
       if (key.startsWith(`${id}:`)) store.diagnostics.delete(key);
@@ -287,9 +545,11 @@ function removeSource(id) {
   audioEngine.detachSource(id);
 
   if (store.sources.size === 0) {
+    radar.clear();
     document.getElementById('videoContainer').classList.add('hidden');
     document.getElementById('videoPlaceholder').classList.remove('hidden');
   }
+  refreshRadar();
   ui.renderAll();
 }
 
@@ -373,6 +633,8 @@ function toggleDemoMode() {
     for (const id of [...store.sources.keys()]) {
       if (id.startsWith('demo:')) store.sources.delete(id);
     }
+    radar.clear();
+    refreshRadar();
     ui.renderAll();
     return;
   }
