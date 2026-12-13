@@ -77,6 +77,8 @@ export class VideoEngine {
             this.mountHlsSource(source, containerEl, ecoMode, null, false);
           } else if (source.platform === 'kick') {
             this.mountKickIframe(source, containerEl);
+          } else if (source.platform === 'twitch') {
+            this.mountTwitchIframe(source, containerEl);
           }
         }
       });
@@ -132,6 +134,30 @@ export class VideoEngine {
     iframe.allow = 'autoplay; fullscreen';
     iframe.dataset.kickEmbed = source.slug;
     iframe.title = `Kick ${source.displayName || source.slug}`;
+    containerEl.appendChild(iframe);
+
+    this.players.set(source.id, {
+      source,
+      iframe,
+      isIframeOnly: true,
+      light: 'green',
+      fps: null,
+      droppedFrames: 0,
+      bitrateKbps: null,
+      latencySec: null,
+      adBreak: false
+    });
+  }
+
+  mountTwitchIframe(source, containerEl) {
+    this.unmountSource(source.id);
+
+    const parent = location.hostname || 'localhost';
+    const iframe = document.createElement('iframe');
+    iframe.src = `https://player.twitch.tv/?channel=${encodeURIComponent(source.slug)}&parent=${encodeURIComponent(parent)}&muted=true&autoplay=true`;
+    iframe.allow = 'autoplay; fullscreen';
+    iframe.dataset.twitchEmbed = source.slug;
+    iframe.title = `Twitch ${source.displayName || source.slug}`;
     containerEl.appendChild(iframe);
 
     this.players.set(source.id, {
