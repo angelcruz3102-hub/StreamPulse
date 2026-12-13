@@ -68,14 +68,19 @@
 
       <section id="audioCard" class="card">
         <div class="card-header">
-          <h2>🎙️ Audio en Vivo (Automático)</h2>
-          <span id="audioStateBadge" class="badge badge-neutral">SIN DATOS — —</span>
+          <h2>🎙️ Audio en Vivo (Muestreo Periódico)</h2>
+          <span id="audioStateBadge" class="badge badge-neutral">LISTO PARA MUESTREO</span>
         </div>
 
         <div class="audio-source-row">
-          <label for="audioMasterSelect">Fuente analizada:</label>
-          <select id="audioMasterSelect">
-            <option value="auto">Automática (primer stream activo)</option>
+          <button id="btnCaptureAudio" class="btn-primary btn-xs" type="button">🎙️ Analizar audio</button>
+          <select id="audioIntervalSelect" aria-label="Frecuencia de análisis de audio">
+            <option value="5000">Cada 5 segundos</option>
+            <option value="10000" selected>Cada 10 segundos</option>
+            <option value="60000">Cada 1 minuto</option>
+          </select>
+          <select id="audioMasterSelect" aria-label="Canal de audio">
+            <option value="auto">Fuente automática</option>
           </select>
         </div>
 
@@ -105,10 +110,9 @@
 
       <section class="card">
         <div class="card-header">
-          <h2>🎬 Video, Red & Hype</h2>
+          <h2>🎬 Video, Señal & Hype</h2>
           <div class="video-toolbar">
-            <button id="btnEcoMode" class="btn-ghost btn-xs" type="button">🔋 Modo Ahorro IRL: OFF</button>
-            <button id="btnManualMarker" class="btn-ghost btn-xs" type="button">🚩 Marcar momento</button>
+            <button id="btnEcoMode" class="btn-ghost btn-xs irl-only" type="button">🔋 Modo Ahorro IRL: OFF</button>
           </div>
         </div>
 
@@ -118,14 +122,14 @@
         </div>
 
         <div class="video-metrics-grid">
-          <div class="metric-box"><span>Imagen</span><strong id="videoImageState">—</strong></div>
+          <div class="metric-box"><span>Señal & Imagen</span><strong id="videoImageState">—</strong></div>
           <div class="metric-box" id="metricBoxFps"><span>FPS / Perdidos</span><strong id="videoFpsState">—</strong></div>
           <div class="metric-box" id="metricBoxBitrate"><span>Bitrate / Latencia</span><strong id="videoBitrateState">—</strong></div>
           <div class="metric-box"><span>Hype (0–100)</span><strong id="videoHypeState">—</strong></div>
         </div>
 
         <div class="markers-bar">
-          <span>Marcadores (<strong id="markersCount">0</strong>):</span>
+          <span>Marcadores automáticos (<strong id="markersCount">0</strong>):</span>
           <div class="markers-actions">
             <button id="btnExportCsv" class="btn-ghost btn-xs" type="button">CSV</button>
             <button id="btnExportJson" class="btn-ghost btn-xs" type="button">JSON</button>
