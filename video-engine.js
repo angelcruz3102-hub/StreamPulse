@@ -1,3 +1,22 @@
+import { buildSafeEmbedUrl, sanitizeText } from './security.js';
+
+function isValidHttpsStreamUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === 'https:' && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
+function applySecureIframeAttrs(iframe, titleText) {
+  iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  iframe.setAttribute('loading', 'lazy');
+  iframe.allow = 'autoplay; fullscreen; picture-in-picture';
+  iframe.title = sanitizeText(titleText || 'Reproductor en vivo', 100);
+}
+
 export class VideoEngine {
   constructor(onMetricsUpdate, onFault) {
     this.onMetricsUpdate = onMetricsUpdate;
@@ -12,7 +31,9 @@ export class VideoEngine {
 
   mountHlsSource(source, containerEl, ecoMode, onAudioReady, useCors = true) {
     this.unmountSource(source.id);
+    if (!isValidHttpsStreamUrl(source.playbackUrl)) return;
 
+    source.hasHls = true;
     const video = document.createElement('video');
     video.playsInline = true;
     video.autoplay = true;
@@ -46,7 +67,7 @@ export class VideoEngine {
     video.addEventListener('waiting', () => { entry.waitingCount++; });
     video.addEventListener('stalled', () => { entry.waitingCount++; });
 
-    if (window.Hls && window.Hls.isSupported() && source.playbackUrl) {
+    if (window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
         lowLatencyMode: true,
         maxBufferLength: 12,
@@ -95,7 +116,7 @@ export class VideoEngine {
           /ad|stitched|amazon/i.test(String(dr.id || '') + String(dr.class || ''))
         );
       });
-    } else if (source.playbackUrl) {
+    } else {
       video.src = source.playbackUrl;
       video.play().catch(() => {});
     }
@@ -105,12 +126,13 @@ export class VideoEngine {
 
   mountYouTubeIframe(source, containerEl) {
     this.unmountSource(source.id);
-    if (!source.videoId) return;
+    const safeSrc = buildSafeEmbedUrl('youtube', source.videoId);
+    if (!safeSrc) return;
 
+    source.hasHls = false;
     const iframe = document.createElement('iframe');
-    iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(source.videoId)}?autoplay=1&mute=1&playsinline=1&enablejsapi=1`;
-    iframe.allow = 'autoplay; encrypted-media';
-    iframe.title = source.title || 'YouTube Live';
+    iframe.src = safeSrc;
+    applySecureIframeAttrs(iframe, source.title || 'Directo en YouTube');
     containerEl.appendChild(iframe);
 
     this.players.set(source.id, {
@@ -128,12 +150,14 @@ export class VideoEngine {
 
   mountKickIframe(source, containerEl) {
     this.unmountSource(source.id);
+    const safeSrc = buildSafeEmbedUrl('kick', source.slug);
+    if (!safeSrc) return;
 
+    source.hasHls = false;
     const iframe = document.createElement('iframe');
-    iframe.src = `https://player.kick.com/${encodeURIComponent(source.slug)}?autoplay=true&muted=true`;
-    iframe.allow = 'autoplay; fullscreen';
+    iframe.src = safeSrc;
     iframe.dataset.kickEmbed = source.slug;
-    iframe.title = `Kick ${source.displayName || source.slug}`;
+    applySecureIframeAttrs(iframe, `Kick ${source.displayName || source.slug}`);
     containerEl.appendChild(iframe);
 
     this.players.set(source.id, {
@@ -151,13 +175,14 @@ export class VideoEngine {
 
   mountTwitchIframe(source, containerEl) {
     this.unmountSource(source.id);
+    const safeSrc = buildSafeEmbedUrl('twitch', source.slug);
+    if (!safeSrc) return;
 
-    const parent = location.hostname || 'localhost';
+    source.hasHls = false;
     const iframe = document.createElement('iframe');
-    iframe.src = `https://player.twitch.tv/?channel=${encodeURIComponent(source.slug)}&parent=${encodeURIComponent(parent)}&muted=true&autoplay=true`;
-    iframe.allow = 'autoplay; fullscreen';
+    iframe.src = safeSrc;
     iframe.dataset.twitchEmbed = source.slug;
-    iframe.title = `Twitch ${source.displayName || source.slug}`;
+    applySecureIframeAttrs(iframe, `Twitch ${source.displayName || source.slug}`);
     containerEl.appendChild(iframe);
 
     this.players.set(source.id, {
@@ -176,6 +201,7 @@ export class VideoEngine {
   unmountSource(sourceId) {
     const entry = this.players.get(sourceId);
     if (!entry) return;
+    if (entry.source) entry.source.hasHls = false;
     if (entry.hls) {
       try { entry.hls.destroy(); } catch { /* ignore */ }
     }
