@@ -18,6 +18,8 @@ import {
 
 const connectors = new Map();
 let demoInterval = null;
+let lastVideoFramesSnap = 0;
+let lastVideoFramesTime = 0;
 
 window.addEventListener('error', (e) => {
   const code = `ERR-${Date.now().toString(36).slice(-4).toUpperCase()}`;
@@ -46,6 +48,7 @@ const audioEngine = new AudioEngine(
   (metrics) => {
     if (!periodicAudio.isActive()) {
       ui.renderAudioMetrics(metrics);
+      updateAudioTrafficLight(metrics);
       if (typeof metrics.rmsDb === 'number') hype.recordLoudness(metrics.rmsDb);
     }
   },
@@ -53,27 +56,46 @@ const audioEngine = new AudioEngine(
     if (periodicAudio.isActive()) return;
     const src = store.sources.get(sourceId);
     const name = src ? src.platform.toUpperCase() : 'Stream';
-    alerts.trigger(
-      name,
-      code,
-      `${name}: ${spoken}`,
-      code === 'AUDIO_MUTED' || code === 'AUDIO_CLIPPING' ? 'critical' : 'warning'
-    );
+    const isCrit = code === 'AUDIO_MUTED' || code === 'AUDIO_CLIPPING';
+    ui.triggerScreenFlash(isCrit ? 'red' : 'mamey');
+    alerts.trigger(name, code, `${name}: ${spoken}`, isCrit ? 'critical' : 'warning');
   }
 );
 
+function updateAudioTrafficLight(m) {
+  if (!m || m.status === STATUS.SIN_DATOS) {
+    ui.setTrafficLight('audio', 'neutral', 'En espera');
+    return;
+  }
+  if (m.muted) {
+    ui.setTrafficLight('audio', 'red', 'Silencio / Mute');
+  } else if (m.clipping) {
+    ui.setTrafficLight('audio', 'red', 'Saturando');
+  } else if (m.noisy) {
+    ui.setTrafficLight('audio', 'mamey', 'Interferencia');
+  } else if (m.lowVoice) {
+    ui.setTrafficLight('audio', 'mamey', 'Voz baja');
+  } else {
+    ui.setTrafficLight('audio', 'green', 'Óptimo OK');
+  }
+}
+
 /**
- * Analizador periódico de audio (cada 5 s, 10 s o 1 min)
- * Toma ventanas de grabación/muestreo de 2.5 s de la pestaña/sistema o micrófono
- * para detectar silencio, nivel de voz, saturación e interferencia sin depender de APIs externas.
+ * Analizador periódico adaptativo de audio:
+ * - Ventana de grabación/muestreo de 4 segundos (20 lecturas x 200 ms).
+ * - Si el audio sale OK: espera 30 segundos (o 1 min según modo) para volver a analizar.
+ * - Si detecta interferencia, silencio, voz baja o saturación: vuelve a probar cada 5 s (o 10 s)
+ *   hasta que regrese a OK, encendiendo el semáforo y el flash visual sin molestar con sonido si está silenciado.
  */
-class PeriodicAudioSampler {
+class AdaptiveAudioSampler {
   constructor() {
     this.stream = null;
     this.ctx = null;
     this.analyser = null;
-    this.timer = null;
-    this.intervalMs = 10000;
+    this.nextTimer = null;
+    this.sampling = false;
+    this.okIntervalMs = 30000;
+    this.retryIntervalMs = 5000;
     this.modeLabel = '';
   }
 
@@ -81,11 +103,19 @@ class PeriodicAudioSampler {
     return Boolean(this.stream && this.analyser);
   }
 
-  setIntervalMs(ms) {
-    const allowed = [5000, 10000, 60000];
-    this.intervalMs = allowed.includes(Number(ms)) ? Number(ms) : 10000;
-    if (this.isActive()) {
-      this.scheduleLoop();
+  setMode(modeValue) {
+    if (modeValue === 'adaptive-10') {
+      this.okIntervalMs = 30000;
+      this.retryIntervalMs = 10000;
+    } else if (modeValue === '60000') {
+      this.okIntervalMs = 60000;
+      this.retryIntervalMs = 10000;
+    } else {
+      this.okIntervalMs = 30000;
+      this.retryIntervalMs = 5000;
+    }
+    if (this.isActive() && !this.sampling) {
+      this.scheduleNext(this.retryIntervalMs);
     }
   }
 
@@ -96,16 +126,14 @@ class PeriodicAudioSampler {
     }
 
     let mediaStream = null;
-    let label = 'Pestaña / Sistema';
+    let label = 'Sistema / Pestaña';
 
-    // 1. Intentar captura de audio de pestaña/sistema
     if (navigator.mediaDevices?.getDisplayMedia) {
       try {
         const displayStream = await navigator.mediaDevices.getDisplayMedia({
           video: true,
           audio: true
         });
-        // Detener pista de video para ahorrar batería y CPU; conservar solo audio
         for (const vTrack of displayStream.getVideoTracks()) {
           vTrack.stop();
         }
@@ -113,11 +141,10 @@ class PeriodicAudioSampler {
           mediaStream = displayStream;
         }
       } catch {
-        // En móvil/Android puede no estar disponible; pasar a micrófono sin filtros
+        // En móvil pasa directo a captura de micrófono sin cancelación artificial
       }
     }
 
-    // 2. Respaldo: micrófono sin cancelación de ruido para monitoreo real
     if (!mediaStream && navigator.mediaDevices?.getUserMedia) {
       mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -130,7 +157,7 @@ class PeriodicAudioSampler {
     }
 
     if (!mediaStream) {
-      throw new Error('Tu navegador no permitió capturar audio');
+      throw new Error('El navegador no permitió capturar audio');
     }
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -149,25 +176,33 @@ class PeriodicAudioSampler {
     }
 
     this.runSampleWindow();
-    this.scheduleLoop();
     return true;
   }
 
-  scheduleLoop() {
-    clearInterval(this.timer);
-    this.timer = setInterval(() => {
+  scheduleNext(delayMs) {
+    clearTimeout(this.nextTimer);
+    this.nextTimer = setTimeout(() => {
       if (this.isActive()) this.runSampleWindow();
-    }, this.intervalMs);
+    }, delayMs);
   }
 
   runSampleWindow() {
-    if (!this.isActive()) return;
+    if (!this.isActive() || this.sampling) return;
+    this.sampling = true;
+    clearTimeout(this.nextTimer);
+
+    const badge = document.getElementById('audioStateBadge');
+    if (badge) {
+      badge.textContent = 'ANALIZANDO (4s)...';
+      badge.className = 'badge badge-warn';
+    }
+
     const timeBuf = new Float32Array(this.analyser.fftSize);
     const freqBuf = new Uint8Array(this.analyser.frequencyBinCount);
     const sampleRate = this.ctx?.sampleRate || 48000;
 
     let ticks = 0;
-    const maxTicks = 12; // ~2.4 segundos de ventana de grabación/análisis
+    const maxTicks = 20; // 20 x 200 ms = 4 segundos exactos de ventana
     let sumSqTotal = 0;
     let totalSamples = 0;
     let maxPeak = 0;
@@ -177,7 +212,11 @@ class PeriodicAudioSampler {
     let totalSpectrumSum = 0;
 
     const sampleTick = () => {
-      if (!this.isActive()) return;
+      if (!this.isActive()) {
+        this.sampling = false;
+        return;
+      }
+
       this.analyser.getFloatTimeDomainData(timeBuf);
       this.analyser.getByteFrequencyData(freqBuf);
 
@@ -194,7 +233,6 @@ class PeriodicAudioSampler {
       const frameRms = Math.sqrt(frameSq / timeBuf.length);
       frameRmsList.push(frameRms > 1e-6 ? 20 * Math.log10(frameRms) : -60);
 
-      // Revisar zumbido eléctrico / interferencia en banda 45-130 Hz
       const binHz = sampleRate / this.analyser.fftSize;
       for (let b = 1; b < freqBuf.length; b++) {
         const hz = b * binHz;
@@ -211,6 +249,8 @@ class PeriodicAudioSampler {
         return;
       }
 
+      this.sampling = false;
+
       const globalRms = totalSamples > 0 ? Math.sqrt(sumSqTotal / totalSamples) : 0;
       const rmsDb = Math.max(-60, Math.min(0, globalRms > 1e-6 ? 20 * Math.log10(globalRms) : -60));
       const peakDb = Math.max(-60, Math.min(0, maxPeak > 1e-6 ? 20 * Math.log10(maxPeak) : -60));
@@ -219,15 +259,17 @@ class PeriodicAudioSampler {
       const noiseFloorDb = frameRmsList[Math.floor(frameRmsList.length * 0.2)] ?? -60;
 
       const muted = rmsDb < -52;
-      const clipping = peakDb >= -1.0 || clippedSamples > 15;
+      const clipping = peakDb >= -1.0 || clippedSamples > 20;
       const humRatio = totalSpectrumSum > 0 ? humEnergySum / totalSpectrumSum : 0;
       const noisy = !muted && (noiseFloorDb > -32 || humRatio > 0.42);
       const lowVoice = !muted && rmsDb < -28;
       const voiceLabel = muted ? 'Sin voz' : lowVoice ? 'Bajo' : rmsDb > -9 ? 'Muy alto' : 'Óptimo';
 
-      const status = muted || clipping || noisy || lowVoice ? STATUS.ALERTA : STATUS.OK;
+      const hasIssue = muted || clipping || noisy || lowVoice;
+      const nextWaitMs = hasIssue ? this.retryIntervalMs : this.okIntervalMs;
+      const status = hasIssue ? (muted || clipping ? STATUS.ERROR : STATUS.ALERTA) : STATUS.OK;
 
-      ui.renderAudioMetrics({
+      const metrics = {
         status,
         rmsDb,
         peakDb,
@@ -237,26 +279,37 @@ class PeriodicAudioSampler {
         voiceLabel,
         clipping,
         noisy,
-        sourceNote: `${this.modeLabel} · cada ${this.intervalMs / 1000}s`
-      });
+        sourceNote: `${hasIssue ? 'Revisión' : 'OK'} · próx. en ${nextWaitMs / 1000}s`
+      };
+
+      ui.renderAudioMetrics(metrics);
+      updateAudioTrafficLight(metrics);
 
       if (typeof rmsDb === 'number') hype.recordLoudness(rmsDb);
 
       if (muted) {
-        alerts.trigger('AUDIO', 'AUDIO_MUTED', 'Silencio detectado en el análisis periódico de audio.', 'critical');
+        ui.triggerScreenFlash('red');
+        alerts.trigger('AUDIO', 'AUDIO_MUTED', 'Silencio detectado en el audio.', 'critical');
       } else if (clipping) {
-        alerts.trigger('AUDIO', 'AUDIO_CLIPPING', 'Saturación de audio detectada en la muestra.', 'critical');
+        ui.triggerScreenFlash('red');
+        alerts.trigger('AUDIO', 'AUDIO_CLIPPING', 'Saturación fuerte de audio detectada.', 'critical');
       } else if (noisy) {
-        alerts.trigger('AUDIO', 'AUDIO_NOISE', 'Interferencia o ruido de fondo elevado en el audio.', 'warning');
+        ui.triggerScreenFlash('mamey');
+        alerts.trigger('AUDIO', 'AUDIO_NOISE', 'Interferencia o ruido detectado en el audio.', 'warning');
+      } else if (lowVoice) {
+        ui.triggerScreenFlash('mamey');
       }
+
+      this.scheduleNext(nextWaitMs);
     };
 
     sampleTick();
   }
 
   stop() {
-    clearInterval(this.timer);
-    this.timer = null;
+    clearTimeout(this.nextTimer);
+    this.nextTimer = null;
+    this.sampling = false;
     if (this.stream) {
       for (const t of this.stream.getTracks()) {
         try { t.stop(); } catch { /* ignore */ }
@@ -269,11 +322,12 @@ class PeriodicAudioSampler {
     }
     this.analyser = null;
     ui.setAudioCaptureActive(false);
-    ui.renderAudioMetrics({ status: STATUS.SIN_DATOS, note: 'LISTO PARA MUESTREO' });
+    ui.renderAudioMetrics({ status: STATUS.SIN_DATOS, note: 'LISTO · 30s OK / 5s FALLO' });
+    ui.setTrafficLight('audio', 'neutral', 'En espera');
   }
 }
 
-const periodicAudio = new PeriodicAudioSampler();
+const periodicAudio = new AdaptiveAudioSampler();
 
 const videoEngine = new VideoEngine(
   (sourceId, metrics) => {
@@ -282,38 +336,118 @@ const videoEngine = new VideoEngine(
       src.videoMetrics = metrics;
       store.adActive = Boolean(metrics.adBreak);
     }
-    ui.renderAll();
-    ui.renderVideoSummary(metrics, hype.score);
+    evaluateStreamHealthAndTrafficLight();
   },
   (sourceId, code, spoken) => {
     const src = store.sources.get(sourceId);
     const name = src ? src.platform.toUpperCase() : 'Stream';
+    ui.triggerScreenFlash('red');
     alerts.trigger(name, code, `${name} ${spoken}`, 'critical');
   }
 );
 
-// Comprobación periódica de señal y estabilidad cada 10 segundos
-setInterval(() => {
-  if (store.sources.size === 0) return;
+/**
+ * Evalúa cada 3 segundos la calidad real del video (Full HD 1080p vs bajada a 720p/480p, FPS, congelamiento)
+ * y la estabilidad de la señal para actualizar el Semáforo y disparar flash visual si cae.
+ */
+function evaluateStreamHealthAndTrafficLight() {
   const sources = [...store.sources.values()];
+  if (sources.length === 0) {
+    ui.setTrafficLight('video', 'neutral', 'En espera');
+    ui.setTrafficLight('signal', 'neutral', 'En espera');
+    return;
+  }
+
   const active = sources[0];
-  const latency = active?.lastLatencyMs;
-  const isHealthy = active?.status === STATUS.OK;
+  const vm = active.videoMetrics || {};
+  const videoEl = document.querySelector('#videoContainer video');
+
+  let resHeight = 0;
+  let measuredFps = typeof vm.fps === 'number' ? vm.fps : null;
+  let droppedFrames = vm.droppedFrames || 0;
+  let stalledVideo = false;
+
+  if (videoEl) {
+    resHeight = videoEl.videoHeight || 0;
+    if (typeof videoEl.getVideoPlaybackQuality === 'function') {
+      const q = videoEl.getVideoPlaybackQuality();
+      droppedFrames = q.droppedVideoFrames || 0;
+      const now = performance.now();
+      if (lastVideoFramesTime > 0 && now > lastVideoFramesTime) {
+        const dtSec = (now - lastVideoFramesTime) / 1000;
+        const dFrames = q.totalVideoFrames - lastVideoFramesSnap;
+        if (dFrames >= 0 && dtSec >= 1) {
+          measuredFps = Math.round(dFrames / dtSec);
+        }
+        if (!videoEl.paused && videoEl.readyState >= 2 && dFrames === 0 && dtSec >= 2.5) {
+          stalledVideo = true;
+        }
+      }
+      lastVideoFramesSnap = q.totalVideoFrames;
+      lastVideoFramesTime = now;
+    }
+  }
+
+  const resTag =
+    resHeight >= 1000
+      ? '1080p Full HD'
+      : resHeight >= 700
+        ? '720p HD'
+        : resHeight >= 450
+          ? '480p SD'
+          : resHeight > 0
+            ? `${resHeight}p`
+            : '';
+
+  const isSourceDead = active.status === STATUS.ERROR || vm.freeze || vm.blackScreen || stalledVideo;
+  const isLowRes = resHeight > 0 && resHeight < 1000; // Bajó de Full HD a 720p o 480p
+  const isLowFps = typeof measuredFps === 'number' && measuredFps > 0 && measuredFps < 45;
+  const latency = active.lastLatencyMs;
+  const isHighLatency = typeof latency === 'number' && latency > 2500;
+
+  // 1. Semáforo VIDEO
+  let videoStateText = 'Activa OK';
+  if (isSourceDead) {
+    videoStateText = vm.blackScreen ? 'Pantalla negra' : 'Congelada / Corte';
+    ui.setTrafficLight('video', 'red', videoStateText);
+    ui.triggerScreenFlash('red');
+  } else if (isLowRes || isLowFps) {
+    videoStateText = isLowRes
+      ? `${resTag} · Calidad bajando`
+      : `FPS bajos (${measuredFps} fps)`;
+    ui.setTrafficLight('video', 'mamey', videoStateText);
+    ui.triggerScreenFlash('mamey');
+  } else {
+    videoStateText = resTag ? `${resTag} · Fluida` : 'Fluida OK';
+    ui.setTrafficLight('video', 'green', videoStateText);
+  }
+
+  // 2. Semáforo SEÑAL
+  if (active.status === STATUS.ERROR || isSourceDead) {
+    ui.setTrafficLight('signal', 'red', 'Señal perdida');
+    ui.triggerScreenFlash('red');
+  } else if (active.status === STATUS.CONECTANDO) {
+    ui.setTrafficLight('signal', 'mamey', 'Conectando...');
+  } else if (isLowRes || isHighLatency) {
+    const reason = isLowRes ? `Bajando (${resTag})` : `Lenta (${latency} ms)`;
+    ui.setTrafficLight('signal', 'mamey', reason);
+  } else {
+    const okSig = typeof latency === 'number' ? `Estable (${latency} ms)` : 'Estable OK';
+    ui.setTrafficLight('signal', 'green', okSig);
+  }
 
   ui.renderVideoSummary(
     {
-      ...(active?.videoMetrics || {}),
-      signalLabel: !isHealthy
-        ? 'Corte / Error'
-        : typeof latency === 'number'
-          ? latency > 2500
-            ? `Lenta (${latency} ms)`
-            : `Estable (${latency} ms)`
-          : 'Activa OK'
+      ...vm,
+      fps: measuredFps ?? vm.fps,
+      droppedFrames,
+      signalLabel: videoStateText
     },
     hype.score
   );
-}, 10000);
+}
+
+setInterval(() => evaluateStreamHealthAndTrafficLight(), 3000);
 
 const room = new ModeratorRoom((snapshot) => {
   const banner = document.getElementById('modeBanner');
@@ -355,18 +489,12 @@ const ui = new UIController({
     try {
       const active = await periodicAudio.toggleCapture();
       ui.setAudioCaptureActive(active);
-      if (active) {
-        ui.flashAlert('info', `Analizando audio cada ${periodicAudio.intervalMs / 1000}s (${periodicAudio.modeLabel})`);
-      }
     } catch (err) {
-      ui.flashAlert('warning', sanitizeText(err.message || 'No se pudo iniciar el muestreo de audio', 100));
+      ui.flashAlert('warning', sanitizeText(err.message || 'No se pudo iniciar el análisis de audio', 100));
     }
   },
-  onChangeAudioInterval: (ms) => {
-    periodicAudio.setIntervalMs(ms);
-    if (periodicAudio.isActive()) {
-      ui.flashAlert('info', `Intervalo de análisis cambiado a cada ${Number(ms) / 1000}s`);
-    }
+  onChangeAudioInterval: (val) => {
+    periodicAudio.setMode(val);
   },
   onToggleEco: () => {
     store.ecoMode = !store.ecoMode;
@@ -454,7 +582,10 @@ function connectFromText(raw) {
     store.sources.set(item.id, sourceState);
 
     const callbacks = {
-      onStateChange: () => ui.renderAll(),
+      onStateChange: () => {
+        ui.renderAll();
+        evaluateStreamHealthAndTrafficLight();
+      },
       onChatMessage: (msg) => handleIncomingChat(msg),
       onSystemNotice: (text) => ui.appendSystemNotice(text),
       onPlaybackReady: (src) => mountPlayerForSource(src),
@@ -472,6 +603,7 @@ function connectFromText(raw) {
     }
   }
   ui.renderAll();
+  evaluateStreamHealthAndTrafficLight();
 }
 
 function mountPlayerForSource(src) {
@@ -494,13 +626,6 @@ function mountPlayerForSource(src) {
         videoEngine.mountKickIframe(src, stage);
       }
     }
-
-    if (!src.playbackUrl && !audioEngine.activeSourceId && !periodicAudio.isActive()) {
-      ui.renderAudioMetrics({
-        status: STATUS.SIN_DATOS,
-        note: 'LISTO PARA MUESTREO'
-      });
-    }
   } else if (src.platform === 'twitch') {
     if (!videoEngine.players.has(src.id)) {
       if (src.playbackUrl) {
@@ -513,13 +638,6 @@ function mountPlayerForSource(src) {
         videoEngine.mountTwitchIframe(src, stage);
       }
     }
-
-    if (!src.playbackUrl && !audioEngine.activeSourceId && !periodicAudio.isActive()) {
-      ui.renderAudioMetrics({
-        status: STATUS.SIN_DATOS,
-        note: 'LISTO PARA MUESTREO'
-      });
-    }
   } else if (src.playbackUrl) {
     videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
       if (store.audioMasterId === 'auto' || store.audioMasterId === sourceId) {
@@ -527,6 +645,7 @@ function mountPlayerForSource(src) {
       }
     });
   }
+  evaluateStreamHealthAndTrafficLight();
 }
 
 function removeSource(id) {
@@ -546,11 +665,14 @@ function removeSource(id) {
 
   if (store.sources.size === 0) {
     radar.clear();
+    lastVideoFramesSnap = 0;
+    lastVideoFramesTime = 0;
     document.getElementById('videoContainer').classList.add('hidden');
     document.getElementById('videoPlaceholder').classList.remove('hidden');
   }
   refreshRadar();
   ui.renderAll();
+  evaluateStreamHealthAndTrafficLight();
 }
 
 function retrySource(id) {
@@ -636,6 +758,7 @@ function toggleDemoMode() {
     radar.clear();
     refreshRadar();
     ui.renderAll();
+    evaluateStreamHealthAndTrafficLight();
     return;
   }
 
@@ -669,6 +792,7 @@ function toggleDemoMode() {
     videoMetrics: { light: 'green', fps: 60 }
   });
   ui.renderAll();
+  evaluateStreamHealthAndTrafficLight();
 
   const samples = [
     '1', '1', '1', '1', '1', '1',
