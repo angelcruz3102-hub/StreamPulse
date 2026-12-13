@@ -1,4 +1,5 @@
 import { STATUS, store, setDiagnostic, getSavedKickChatId, saveKickChatId } from '../state.js';
+import { SAFE_REGEX, sanitizeChatMessage, sanitizeText } from '../security.js';
 
 const PUSHER_WS_URL = 'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false';
 
@@ -18,6 +19,15 @@ export class KickConnector {
 
   async start() {
     this.closed = false;
+    const slug = String(this.source.slug || '').toLowerCase();
+    if (!SAFE_REGEX.kick.test(slug)) {
+      this.source.status = STATUS.ERROR;
+      this.source.errorCause = 'Canal de Kick no válido';
+      this.cb.onStateChange();
+      return;
+    }
+
+    this.source.slug = slug;
     this.source.status = STATUS.CONECTANDO;
     this.cb.onStateChange();
 
@@ -45,7 +55,7 @@ export class KickConnector {
 
   setManualChatroomId(id) {
     const numericId = Number(id);
-    if (!numericId || Number.isNaN(numericId)) return;
+    if (!Number.isInteger(numericId) || numericId <= 0) return;
     this.chatroomId = numericId;
     saveKickChatId(this.source.slug, numericId);
     this.source.needsManualKickId = false;
@@ -54,6 +64,7 @@ export class KickConnector {
 
   async resolveChannel(isPoll = false) {
     const slug = this.source.slug;
+    if (!SAFE_REGEX.kick.test(slug)) return;
     const diagKey = `${this.source.id}:api`;
     let resolved = null;
     let lastErr = '';
@@ -61,7 +72,9 @@ export class KickConnector {
     if (store.config.workerUrl) {
       try {
         const base = store.config.workerUrl.replace(/\/$/, '');
-        const res = await fetch(`${base}/kick/resolve?slug=${encodeURIComponent(slug)}`, { signal: AbortSignal.timeout(12000) });
+        const res = await fetch(`${base}/kick/resolve?slug=${encodeURIComponent(slug)}`, {
+          signal: AbortSignal.timeout(12000)
+        });
         if (!res.ok) throw new Error(`Worker HTTP ${res.status}`);
         resolved = await res.json();
       } catch (err) {
@@ -98,16 +111,22 @@ export class KickConnector {
 
     if (resolved) {
       this.apiOk = true;
-      this.source.displayName = slug;
+      this.source.displayName = sanitizeText(slug, 60);
       this.source.live = Boolean(resolved.live);
-      this.source.title = resolved.title || (resolved.live ? `En vivo: ${slug}` : 'Canal offline');
+      this.source.title = sanitizeText(
+        resolved.title || (resolved.live ? `En vivo: ${slug}` : 'Canal offline'),
+        140
+      );
       if (typeof resolved.viewers === 'number' && !Number.isNaN(resolved.viewers)) {
-        this.source.viewers = resolved.viewers;
+        this.source.viewers = Math.max(0, resolved.viewers);
       }
       if (resolved.startedAt) this.source.startedAt = resolved.startedAt;
       if (resolved.chatroomId) {
-        this.chatroomId = Number(resolved.chatroomId);
-        saveKickChatId(slug, this.chatroomId);
+        const cid = Number(resolved.chatroomId);
+        if (Number.isInteger(cid) && cid > 0) {
+          this.chatroomId = cid;
+          saveKickChatId(slug, this.chatroomId);
+        }
       }
       if (resolved.playbackUrl && this.source.playbackUrl !== resolved.playbackUrl) {
         this.source.playbackUrl = resolved.playbackUrl;
@@ -138,7 +157,8 @@ export class KickConnector {
   }
 
   connectPusher(chatroomId) {
-    if (this.closed || !chatroomId) return;
+    const cid = Number(chatroomId);
+    if (this.closed || !Number.isInteger(cid) || cid <= 0) return;
     if (this.ws) {
       try { this.ws.close(); } catch { /* ignore */ }
     }
@@ -169,7 +189,7 @@ export class KickConnector {
       if (frame.event === 'pusher:connection_established') {
         this.ws.send(JSON.stringify({
           event: 'pusher:subscribe',
-          data: { channel: `chatrooms.${chatroomId}.v2` }
+          data: { channel: `chatrooms.${cid}.v2` }
         }));
       } else if (frame.event === 'pusher_internal:subscription_succeeded') {
         clearTimeout(this.connectTimeout);
@@ -179,10 +199,10 @@ export class KickConnector {
         this.source.kickChatEmbed = false;
         this.source.errorCause = '';
         setDiagnostic(diagKey, {
-          name: `Kick Chat (${slug} · sala #${chatroomId})`,
+          name: `Kick Chat (${slug} · sala #${cid})`,
           status: STATUS.OK,
-          lastResponse: `Suscrito a chatrooms.${chatroomId}.v2`,
-          retryFn: () => this.connectPusher(chatroomId)
+          lastResponse: `Suscrito a chatrooms.${cid}.v2`,
+          retryFn: () => this.connectPusher(cid)
         });
         this.cb.onStateChange();
       } else if (frame.event === 'pusher:error' || frame.event === 'pusher:subscription_error') {
@@ -207,7 +227,7 @@ export class KickConnector {
       clearTimeout(this.reconnectTimer);
       const wait = this.backoffMs;
       this.backoffMs = Math.min(this.backoffMs * 2, 30000);
-      this.reconnectTimer = setTimeout(() => this.connectPusher(chatroomId), wait);
+      this.reconnectTimer = setTimeout(() => this.connectPusher(cid), wait);
     };
   }
 
@@ -243,7 +263,14 @@ export class KickConnector {
       const username = sender.username || 'KickUser';
       const color = sender.identity?.color || '#53fc18';
       const content = String(payload?.content || '');
-      return {
+
+      const emotes = [];
+      const emoteMatches = content.matchAll(/\[emote:([A-Za-z0-9_-]{1,64}):([^\]]{1,30})\]/g);
+      for (const m of emoteMatches) {
+        emotes.push({ id: m[1], code: m[2] });
+      }
+
+      return sanitizeChatMessage({
         id: payload?.id || `${Date.now()}-${Math.random()}`,
         sourceId: this.source.id,
         platform: 'kick',
@@ -251,9 +278,9 @@ export class KickConnector {
         username,
         color,
         text: content,
-        emotes: [],
+        emotes,
         timestamp: Date.now()
-      };
+      });
     } catch {
       return null;
     }
