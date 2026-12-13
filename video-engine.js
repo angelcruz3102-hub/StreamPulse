@@ -37,8 +37,8 @@ export class VideoEngine {
     const video = document.createElement('video');
     video.playsInline = true;
     video.autoplay = true;
-    video.muted = true;
-    video.volume = 0.05;
+    video.muted = true; // Inicia muteado para evitar sonido en bocinas antes de enlazar el analizador interno
+    video.volume = 1.0;
     if (useCors) video.crossOrigin = 'anonymous';
     video.dataset.sourceId = source.id;
     containerEl.appendChild(video);
@@ -118,6 +118,13 @@ export class VideoEngine {
       });
     } else {
       video.src = source.playbackUrl;
+      video.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (useCors && onAudioReady) onAudioReady(source.id, video);
+        },
+        { once: true }
+      );
       video.play().catch(() => {});
     }
 
