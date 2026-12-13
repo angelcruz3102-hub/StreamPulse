@@ -29,6 +29,7 @@ export class UIController {
     this.radarIndex = 0;
     this.chatQueue = [];
     this.tlStates = { audio: 'neutral', video: 'neutral', signal: 'neutral' };
+    this.openDrawer = null;
     this.lastFlashAt = 0;
     this.bindEvents();
     setInterval(() => this.flushChatQueue(), 180);
@@ -54,17 +55,20 @@ export class UIController {
     if (btnStudio) btnStudio.onclick = () => this.setMode('studio');
     if (btnIrl) btnIrl.onclick = () => this.setMode('irl');
 
+    // Botones desplegables del semáforo
+    $('tlAudio')?.addEventListener('click', () => this.toggleDrawer('audio'));
+    $('tlVideo')?.addEventListener('click', () => this.toggleDrawer('video'));
+    $('tlSignal')?.addEventListener('click', () => this.toggleDrawer('signal'));
+
+    $('btnCloseDrawerAudio')?.addEventListener('click', () => this.toggleDrawer(null));
+    $('btnCloseDrawerVideo')?.addEventListener('click', () => this.toggleDrawer(null));
+    $('btnCloseDrawerSignal')?.addEventListener('click', () => this.toggleDrawer(null));
+
     const btnEco = $('btnEcoMode');
     if (btnEco) btnEco.onclick = () => this.h.onToggleEco();
 
     const btnMute = $('btnMuteAlerts');
     if (btnMute) btnMute.onclick = () => this.h.onMuteAlerts();
-
-    const btnCsv = $('btnExportCsv');
-    if (btnCsv) btnCsv.onclick = () => this.h.onExport('csv');
-
-    const btnJson = $('btnExportJson');
-    if (btnJson) btnJson.onclick = () => this.h.onExport('json');
 
     const btnDemo = $('btnDemo');
     if (btnDemo) btnDemo.onclick = () => this.h.onToggleDemo();
@@ -133,8 +137,34 @@ export class UIController {
           criticalOnly: $('cfgCriticalOnly')?.checked ?? false
         });
         if (modal) modal.classList.add('hidden');
-        this.flashAlert('info', 'Preferencias de notificaciones guardadas');
+        this.flashAlert('info', 'Configuraciones guardadas');
       };
+    }
+  }
+
+  toggleDrawer(pillar) {
+    const next = this.openDrawer === pillar ? null : pillar;
+    this.openDrawer = next;
+
+    const map = {
+      audio: ['tlAudio', 'drawerAudio'],
+      video: ['tlVideo', 'drawerVideo'],
+      signal: ['tlSignal', 'drawerSignal']
+    };
+
+    for (const [key, [pillId, drawerId]] of Object.entries(map)) {
+      const isOpen = next === key;
+      const pillEl = $(pillId);
+      const drawerEl = $(drawerId);
+      if (pillEl) {
+        pillEl.classList.toggle('is-open', isOpen);
+        pillEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        const caret = pillEl.querySelector('.tl-caret');
+        if (caret) caret.textContent = isOpen ? '▴' : '▾';
+      }
+      if (drawerEl) {
+        drawerEl.classList.toggle('hidden', !isOpen);
+      }
     }
   }
 
@@ -145,10 +175,6 @@ export class UIController {
     if ($('btnModeIrl')) $('btnModeIrl').classList.toggle('active', mode === 'irl');
   }
 
-  /**
-   * Actualiza cada luz del semáforo ('audio' | 'video' | 'signal')
-   * color: 'green' | 'mamey' | 'red' | 'neutral'
-   */
   setTrafficLight(pillar, color, label) {
     const pillMap = {
       audio: ['tlAudio', 'tlAudioState'],
@@ -160,7 +186,10 @@ export class UIController {
 
     const pillEl = $(ids[0]);
     const textEl = $(ids[1]);
-    if (pillEl) pillEl.className = `tl-pill ${color}`;
+    if (pillEl) {
+      const wasOpen = pillEl.classList.contains('is-open');
+      pillEl.className = `tl-pill ${color}${wasOpen ? ' is-open' : ''}`;
+    }
     if (textEl) textEl.textContent = sanitizeText(label, 34);
 
     this.tlStates[pillar] = color;
@@ -183,9 +212,6 @@ export class UIController {
     }
   }
 
-  /**
-   * Flash visual periférico en pantalla ('red' | 'mamey')
-   */
   triggerScreenFlash(level = 'red') {
     const now = Date.now();
     if (now - this.lastFlashAt < 4500) return;
@@ -213,7 +239,6 @@ export class UIController {
   renderAll() {
     const sources = [...store.sources.values()];
     const chipsEl = $('activeChips');
-    const listEl = $('platformList');
 
     let totalViewers = 0;
     let hasViewers = false;
@@ -260,50 +285,6 @@ export class UIController {
       });
       chipsEl.replaceChildren(...chipNodes);
     }
-
-    if (listEl) {
-      if (sources.length === 0) {
-        listEl.replaceChildren(
-          h('p', { className: 'empty-msg' }, 'Pega arriba un enlace de Twitch, Kick o YouTube para comenzar.')
-        );
-      } else {
-        const cards = sources.map((s) => {
-          const vm = sourceViewModel(s);
-          const badgeCls = vm.status === STATUS.OK ? 'badge-ok' : vm.status === STATUS.ERROR ? 'badge-crit' : 'badge-warn';
-
-          const statBoxes = [];
-          if (vm.capabilities.viewers) {
-            statBoxes.push(h('div', null, h('span', null, 'Viewers'), h('strong', null, vm.viewers.toLocaleString('es-ES'))));
-          }
-          if (vm.capabilities.uptime) {
-            statBoxes.push(h('div', null, h('span', null, 'Tiempo'), h('strong', null, formatDuration(vm.startedAt))));
-          }
-          if (vm.capabilities.fps) {
-            statBoxes.push(h('div', null, h('span', null, 'FPS'), h('strong', null, `${vm.fps} fps`)));
-          } else {
-            statBoxes.push(
-              h('div', null, h('span', null, 'Señal'), h('strong', null, vm.capabilities.hls ? 'Interna HLS' : 'Embed Oficial'))
-            );
-          }
-
-          return h(
-            'div',
-            { className: 'platform-card' },
-            h(
-              'div',
-              { className: 'platform-top' },
-              h('span', { className: `plat-tag ${vm.platform}` }, vm.platform.toUpperCase()),
-              h('strong', null, vm.displayName),
-              h('span', { className: `badge ${badgeCls}` }, vm.status)
-            ),
-            vm.title ? h('div', { className: 'platform-title' }, vm.title) : null,
-            h('div', { className: 'platform-stats' }, ...statBoxes),
-            vm.errorCause ? h('div', { className: 'platform-error' }, vm.errorCause) : null
-          );
-        });
-        listEl.replaceChildren(...cards);
-      }
-    }
   }
 
   renderAudioMetrics(m) {
@@ -311,12 +292,13 @@ export class UIController {
     const meterFill = $('audioMeterFill');
     if (!m || m.status === STATUS.SIN_DATOS || typeof m.rmsDb !== 'number') {
       if (badge) {
-        badge.textContent = sanitizeText(m?.note || 'ESPERANDO STREAM', 40);
+        badge.textContent = sanitizeText(m?.note || 'ESPERANDO', 36);
         badge.className = 'badge badge-neutral';
       }
       if ($('audioRms')) $('audioRms').textContent = '— dBFS';
       if ($('audioPeak')) $('audioPeak').textContent = '— dBFS';
       if ($('audioFloor')) $('audioFloor').textContent = '— dBFS';
+      if ($('audioDynamic')) $('audioDynamic').textContent = '— dB';
       if (meterFill) meterFill.style.setProperty('width', '0%');
       if ($('pillMute')) $('pillMute').textContent = '—';
       if ($('pillVoice')) $('pillVoice').textContent = '—';
@@ -328,13 +310,17 @@ export class UIController {
     const ok = m.status === STATUS.OK;
     const crit = m.muted || m.clipping || m.status === STATUS.ERROR;
     if (badge) {
-      badge.textContent = ok ? 'OK · INTERNO' : crit ? 'FALLO DE AUDIO' : 'REVISAR AUDIO';
+      badge.textContent = ok ? 'OK' : crit ? 'FALLO' : 'REVISAR';
       badge.className = `badge ${ok ? 'badge-ok' : crit ? 'badge-crit' : 'badge-warn'}`;
     }
 
     if ($('audioRms')) $('audioRms').textContent = `${m.rmsDb.toFixed(1)} dBFS`;
     if ($('audioPeak')) $('audioPeak').textContent = `${m.peakDb.toFixed(1)} dBFS`;
     if ($('audioFloor')) $('audioFloor').textContent = `${m.noiseFloorDb.toFixed(1)} dBFS`;
+    if ($('audioDynamic')) {
+      const dyn = typeof m.dynamicRangeDb === 'number' ? m.dynamicRangeDb : Math.max(0, m.rmsDb - m.noiseFloorDb);
+      $('audioDynamic').textContent = `${dyn.toFixed(1)} dB`;
+    }
 
     const pct = Math.max(0, Math.min(100, ((m.rmsDb + 60) / 60) * 100));
     if (meterFill) meterFill.style.setProperty('width', `${pct.toFixed(1)}%`);
@@ -345,30 +331,81 @@ export class UIController {
     if ($('pillNoise')) $('pillNoise').textContent = m.noisy ? 'Interferencia' : 'Sin ruido';
   }
 
-  renderVideoSummary(metrics, hypeScore) {
-    if ($('videoImageState')) {
-      $('videoImageState').textContent = metrics?.freeze
-        ? 'Congelada'
-        : metrics?.blackScreen
-          ? 'Pantalla negra'
-          : sanitizeText(metrics?.signalLabel || 'Señal OK', 34);
+  renderVideoDetails(d) {
+    const badge = $('videoStateBadge');
+    if (!d) {
+      if (badge) {
+        badge.textContent = 'ESPERANDO';
+        badge.className = 'badge badge-neutral';
+      }
+      if ($('videoResState')) $('videoResState').textContent = '—';
+      if ($('videoImageState')) $('videoImageState').textContent = '—';
+      if ($('videoFpsState')) $('videoFpsState').textContent = '—';
+      if ($('videoFrameMsState')) $('videoFrameMsState').textContent = '—';
+      if ($('videoDroppedState')) $('videoDroppedState').textContent = '—';
+      if ($('videoBitrateState')) $('videoBitrateState').textContent = '—';
+      if ($('videoPreviewOverlay')) $('videoPreviewOverlay').textContent = 'Esperando señal de video...';
+      return;
     }
 
-    const hasFps = typeof metrics?.fps === 'number';
-    const hasBitrate = typeof metrics?.bitrateKbps === 'number';
+    if (badge) {
+      const ok = d.status === STATUS.OK;
+      const err = d.status === STATUS.ERROR;
+      badge.textContent = ok ? 'OK' : err ? 'FALLO' : 'BAJANDO';
+      badge.className = `badge ${ok ? 'badge-ok' : err ? 'badge-crit' : 'badge-warn'}`;
+    }
 
-    if ($('metricBoxFps')) $('metricBoxFps').classList.toggle('hidden', !hasFps);
-    if ($('metricBoxBitrate')) $('metricBoxBitrate').classList.toggle('hidden', !hasBitrate);
+    if ($('videoResState')) $('videoResState').textContent = sanitizeText(d.resolutionText || '—', 32);
+    if ($('videoImageState')) $('videoImageState').textContent = sanitizeText(d.imageState || '—', 28);
+    if ($('videoFpsState')) $('videoFpsState').textContent = typeof d.fps === 'number' ? `${d.fps} fps` : '—';
+    if ($('videoFrameMsState')) $('videoFrameMsState').textContent = typeof d.frameMs === 'number' ? `${d.frameMs} ms` : '—';
+    if ($('videoDroppedState')) $('videoDroppedState').textContent = String(d.droppedFrames ?? 0);
+    if ($('videoBitrateState')) {
+      const br = typeof d.bitrateKbps === 'number' ? `${d.bitrateKbps} kbps` : '—';
+      const buf = typeof d.bufferAheadSec === 'number' ? ` · ${d.bufferAheadSec}s` : '';
+      $('videoBitrateState').textContent = `${br}${buf}`;
+    }
+    if ($('videoPreviewOverlay')) {
+      $('videoPreviewOverlay').textContent = sanitizeText(d.hudText || '', 60);
+    }
+  }
 
-    if ($('videoFpsState') && hasFps) {
-      $('videoFpsState').textContent = `${metrics.fps} fps (${metrics.droppedFrames || 0} drop)`;
+  renderSignalDetails(s) {
+    const badge = $('signalStateBadge');
+    if (!s) {
+      if (badge) {
+        badge.textContent = 'ESPERANDO';
+        badge.className = 'badge badge-neutral';
+      }
+      if ($('sigStatusState')) $('sigStatusState').textContent = '—';
+      if ($('sigPingState')) $('sigPingState').textContent = '—';
+      if ($('sigJitterState')) $('sigJitterState').textContent = '—';
+      if ($('sigBufferState')) $('sigBufferState').textContent = '—';
+      if ($('sigStabilityState')) $('sigStabilityState').textContent = '—';
+      if ($('sigChannelState')) $('sigChannelState').textContent = '—';
+      if ($('sigUptimeState')) $('sigUptimeState').textContent = '—';
+      if ($('sigChatState')) $('sigChatState').textContent = '—';
+      return;
     }
-    if ($('videoBitrateState') && hasBitrate) {
-      $('videoBitrateState').textContent = `${metrics.bitrateKbps} kbps · ${metrics.latencySec ?? '—'}s`;
+
+    if (badge) {
+      const ok = s.status === STATUS.OK;
+      const err = s.status === STATUS.ERROR;
+      badge.textContent = ok ? 'ESTABLE' : err ? 'CAÍDA' : 'INESTABLE';
+      badge.className = `badge ${ok ? 'badge-ok' : err ? 'badge-crit' : 'badge-warn'}`;
     }
-    if ($('videoHypeState')) {
-      $('videoHypeState').textContent = typeof hypeScore === 'number' ? `${hypeScore}/100` : '—';
+
+    if ($('sigStatusState')) $('sigStatusState').textContent = sanitizeText(s.detailStatus || '—', 32);
+    if ($('sigPingState')) $('sigPingState').textContent = typeof s.pingMs === 'number' ? `${s.pingMs} ms` : '—';
+    if ($('sigJitterState')) $('sigJitterState').textContent = typeof s.jitterMs === 'number' ? `±${s.jitterMs} ms` : '—';
+    if ($('sigBufferState')) $('sigBufferState').textContent = typeof s.bufferAheadSec === 'number' ? `${s.bufferAheadSec} s` : '—';
+    if ($('sigStabilityState')) $('sigStabilityState').textContent = sanitizeText(s.stabilityPct || '—', 12);
+    if ($('sigChannelState')) {
+      const v = typeof s.viewers === 'number' ? ` · ${s.viewers.toLocaleString('es-ES')}` : '';
+      $('sigChannelState').textContent = sanitizeText(`${s.channelLabel || '—'}${v}`, 36);
     }
+    if ($('sigUptimeState')) $('sigUptimeState').textContent = formatDuration(s.startedAt);
+    if ($('sigChatState')) $('sigChatState').textContent = sanitizeText(s.chatStatus || '—', 24);
   }
 
   appendSystemNotice(text) {
@@ -498,28 +535,6 @@ export class UIController {
       h('div', null, pinBtn, ' ', hideBtn)
     );
     content.replaceChildren(row);
-  }
-
-  renderMarkers() {
-    const countEl = $('markersCount');
-    const listEl = $('markersList');
-    if (countEl) countEl.textContent = String(store.markers.length);
-    if (!listEl) return;
-
-    const nodes = store.markers.slice(-8).reverse().map((m) =>
-      h(
-        'div',
-        { className: 'marker-row' },
-        h(
-          'span',
-          null,
-          '🚩 ',
-          h('strong', null, sanitizeText(m.streamTime, 20)),
-          ` — ${sanitizeText(m.label, 140)}`
-        )
-      )
-    );
-    listEl.replaceChildren(...nodes);
   }
 
   updateQuotaUi() {}
