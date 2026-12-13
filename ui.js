@@ -54,21 +54,6 @@ export class UIController {
     if (btnStudio) btnStudio.onclick = () => this.setMode('studio');
     if (btnIrl) btnIrl.onclick = () => this.setMode('irl');
 
-    const audioSel = $('audioMasterSelect');
-    if (audioSel) {
-      audioSel.onchange = (e) => this.h.onSelectAudioMaster(e.target.value);
-    }
-
-    const btnCaptureAudio = $('btnCaptureAudio');
-    if (btnCaptureAudio) {
-      btnCaptureAudio.onclick = () => this.h.onToggleAudioCapture();
-    }
-
-    const audioIntervalSel = $('audioIntervalSelect');
-    if (audioIntervalSel) {
-      audioIntervalSel.onchange = (e) => this.h.onChangeAudioInterval(e.target.value);
-    }
-
     const btnEco = $('btnEcoMode');
     if (btnEco) btnEco.onclick = () => this.h.onToggleEco();
 
@@ -80,9 +65,6 @@ export class UIController {
 
     const btnJson = $('btnExportJson');
     if (btnJson) btnJson.onclick = () => this.h.onExport('json');
-
-    const btnRoom = $('btnCreateRoom');
-    if (btnRoom) btnRoom.onclick = () => this.h.onCreateRoom();
 
     const btnDemo = $('btnDemo');
     if (btnDemo) btnDemo.onclick = () => this.h.onToggleDemo();
@@ -163,13 +145,6 @@ export class UIController {
     if ($('btnModeIrl')) $('btnModeIrl').classList.toggle('active', mode === 'irl');
   }
 
-  setAudioCaptureActive(active) {
-    const btn = $('btnCaptureAudio');
-    if (!btn) return;
-    btn.classList.toggle('active', active);
-    btn.textContent = active ? '⏹️ Detener audio' : '🎙️ Analizar audio';
-  }
-
   /**
    * Actualiza cada luz del semáforo ('audio' | 'video' | 'signal')
    * color: 'green' | 'mamey' | 'red' | 'neutral'
@@ -210,7 +185,6 @@ export class UIController {
 
   /**
    * Flash visual periférico en pantalla ('red' | 'mamey')
-   * Funciona incluso cuando el sonido/voz está desactivado para guiar al streamer sin interrumpirlo.
    */
   triggerScreenFlash(level = 'red') {
     const now = Date.now();
@@ -240,7 +214,6 @@ export class UIController {
     const sources = [...store.sources.values()];
     const chipsEl = $('activeChips');
     const listEl = $('platformList');
-    const audioSel = $('audioMasterSelect');
 
     let totalViewers = 0;
     let hasViewers = false;
@@ -288,19 +261,6 @@ export class UIController {
       chipsEl.replaceChildren(...chipNodes);
     }
 
-    if (audioSel) {
-      const prevVal = audioSel.value;
-      const optNodes = [h('option', { value: 'auto' }, 'Fuente automática')];
-      for (const s of sources) {
-        const vm = sourceViewModel(s);
-        optNodes.push(h('option', { value: vm.id }, `${vm.platform.toUpperCase()}: ${vm.displayName}`));
-      }
-      audioSel.replaceChildren(...optNodes);
-      if ([...audioSel.options].some((o) => o.value === prevVal)) {
-        audioSel.value = prevVal;
-      }
-    }
-
     if (listEl) {
       if (sources.length === 0) {
         listEl.replaceChildren(
@@ -322,7 +282,7 @@ export class UIController {
             statBoxes.push(h('div', null, h('span', null, 'FPS'), h('strong', null, `${vm.fps} fps`)));
           } else {
             statBoxes.push(
-              h('div', null, h('span', null, 'Señal'), h('strong', null, vm.capabilities.hls ? 'HLS Directo' : 'Embed Oficial'))
+              h('div', null, h('span', null, 'Señal'), h('strong', null, vm.capabilities.hls ? 'Interna HLS' : 'Embed Oficial'))
             );
           }
 
@@ -344,51 +304,14 @@ export class UIController {
         listEl.replaceChildren(...cards);
       }
     }
-
-    this.renderDiagnostics();
-  }
-
-  renderDiagnostics() {
-    const box = $('diagnosticsList');
-    if (!box) return;
-    const entries = [...store.diagnostics.values()];
-    if (entries.length === 0) {
-      box.replaceChildren(h('p', { className: 'empty-msg' }, 'Sin conexiones activas.'));
-      return;
-    }
-
-    const rows = entries.map((d) => {
-      const cls = d.status === STATUS.OK ? 'badge-ok' : d.status === STATUS.ERROR ? 'badge-crit' : 'badge-warn';
-      const msg = d.errorCause || d.lastResponse || '';
-      const actions = [h('span', { className: `badge ${cls}` }, d.status)];
-
-      if (typeof d.retryFn === 'function') {
-        const retryBtn = h('button', { className: 'btn-ghost btn-xs', type: 'button' }, 'Reintentar');
-        retryBtn.onclick = () => d.retryFn();
-        actions.push(retryBtn);
-      }
-
-      return h(
-        'div',
-        { className: 'diag-row' },
-        h(
-          'div',
-          null,
-          h('strong', null, d.name),
-          h('div', { className: 'muted' }, `${msg} (${d.updatedAt || ''})`)
-        ),
-        h('div', { className: 'diag-actions' }, ...actions)
-      );
-    });
-    box.replaceChildren(...rows);
   }
 
   renderAudioMetrics(m) {
     const badge = $('audioStateBadge');
     const meterFill = $('audioMeterFill');
-    if (!m || m.status === STATUS.SIN_DATOS) {
+    if (!m || m.status === STATUS.SIN_DATOS || typeof m.rmsDb !== 'number') {
       if (badge) {
-        badge.textContent = sanitizeText(m?.note || 'LISTO · 30s OK / 5s FALLO', 40);
+        badge.textContent = sanitizeText(m?.note || 'ESPERANDO STREAM', 40);
         badge.className = 'badge badge-neutral';
       }
       if ($('audioRms')) $('audioRms').textContent = '— dBFS';
@@ -403,17 +326,17 @@ export class UIController {
     }
 
     const ok = m.status === STATUS.OK;
-    const crit = m.status === STATUS.ERROR;
+    const crit = m.muted || m.clipping || m.status === STATUS.ERROR;
     if (badge) {
-      badge.textContent = m.sourceNote ? `${ok ? 'OK' : m.status} · ${m.sourceNote}` : ok ? 'OK' : m.status;
+      badge.textContent = ok ? 'OK · INTERNO' : crit ? 'FALLO DE AUDIO' : 'REVISAR AUDIO';
       badge.className = `badge ${ok ? 'badge-ok' : crit ? 'badge-crit' : 'badge-warn'}`;
     }
 
-    if ($('audioRms')) $('audioRms').textContent = typeof m.rmsDb === 'number' ? `${m.rmsDb.toFixed(1)} dBFS` : '— dBFS';
-    if ($('audioPeak')) $('audioPeak').textContent = typeof m.peakDb === 'number' ? `${m.peakDb.toFixed(1)} dBFS` : '— dBFS';
-    if ($('audioFloor')) $('audioFloor').textContent = typeof m.noiseFloorDb === 'number' ? `${m.noiseFloorDb.toFixed(1)} dBFS` : '— dBFS';
+    if ($('audioRms')) $('audioRms').textContent = `${m.rmsDb.toFixed(1)} dBFS`;
+    if ($('audioPeak')) $('audioPeak').textContent = `${m.peakDb.toFixed(1)} dBFS`;
+    if ($('audioFloor')) $('audioFloor').textContent = `${m.noiseFloorDb.toFixed(1)} dBFS`;
 
-    const pct = typeof m.rmsDb === 'number' ? Math.max(0, Math.min(100, ((m.rmsDb + 60) / 60) * 100)) : 0;
+    const pct = Math.max(0, Math.min(100, ((m.rmsDb + 60) / 60) * 100));
     if (meterFill) meterFill.style.setProperty('width', `${pct.toFixed(1)}%`);
 
     if ($('pillMute')) $('pillMute').textContent = m.muted ? 'Silencio' : 'Con audio';
