@@ -1,76 +1,69 @@
 import { STATUS, store, sourceViewModel } from './state.js';
-import { h, sanitizeHexColor, sanitizeText } from './security.js';
+import { h, sanitizeColor, sanitizeText } from './security.js';
 
 const $ = (id) => document.getElementById(id);
-
-const ALLOWED_EMOTE_PREFIXES = [
-  'https://static-cdn.jtvnw.net/',
-  'https://files.kick.com/',
-  'https://yt3.ggpht.com/'
-];
-
-function isSafeEmoteUrl(url) {
-  if (typeof url !== 'string') return false;
-  return ALLOWED_EMOTE_PREFIXES.some((prefix) => url.startsWith(prefix));
-}
 
 function formatDuration(startedAt) {
   if (!startedAt) return '—';
   const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-  const hNum = Math.floor(sec / 3600);
-  const mNum = Math.floor((sec % 3600) / 60);
-  return hNum > 0 ? `${hNum}h ${mNum}m` : `${mNum}m`;
+  const hh = Math.floor(sec / 3600);
+  const mm = Math.floor((sec % 3600) / 60);
+  return hh > 0 ? `${hh}h ${mm}m` : `${mm}m`;
 }
 
 export class UIController {
   constructor(handlers) {
     this.h = handlers;
+    this.chatQueue = [];
     this.radarItems = [];
     this.radarIndex = 0;
-    this.chatQueue = [];
-    this.tlStates = { audio: 'neutral', video: 'neutral', signal: 'neutral' };
-    this.openDrawer = null;
-    this.lastFlashAt = 0;
+    this.openDrawerId = null;
     this.bindEvents();
-    setInterval(() => this.flushChatQueue(), 180);
+    setInterval(() => this.flushChatQueue(), 120);
   }
 
   bindEvents() {
-    const input = $('streamInput');
-    const btnConnect = $('btnConnect');
-    if (btnConnect && input) {
-      btnConnect.onclick = () => {
-        const val = input.value.trim();
-        if (!val) return;
-        this.h.onConnectInput(val);
-        input.value = '';
-      };
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') btnConnect.click();
+    $('connectForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = $('streamInput');
+      const val = input.value.trim();
+      if (!val) return;
+      this.h.onConnectInput(val);
+      input.value = '';
+    });
+
+    $('btnPaste').addEventListener('click', async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          $('streamInput').value = text.trim();
+          $('streamInput').focus();
+        }
+      } catch {
+        this.flashAlert('warning', 'Pega el enlace manualmente en el cuadro de texto.');
+      }
+    });
+
+    $('btnClearInput').addEventListener('click', () => {
+      $('streamInput').value = '';
+      $('streamInput').focus();
+    });
+
+    document.querySelectorAll('.tl-pill[data-drawer]').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        const targetId = pill.getAttribute('data-drawer');
+        this.toggleDrawer(targetId);
       });
-    }
+    });
 
-    const btnStudio = $('btnModeStudio');
-    const btnIrl = $('btnModeIrl');
-    if (btnStudio) btnStudio.onclick = () => this.setMode('studio');
-    if (btnIrl) btnIrl.onclick = () => this.setMode('irl');
-
-    // Botones desplegables del semáforo
-    $('tlAudio')?.addEventListener('click', () => this.toggleDrawer('audio'));
-    $('tlVideo')?.addEventListener('click', () => this.toggleDrawer('video'));
-    $('tlSignal')?.addEventListener('click', () => this.toggleDrawer('signal'));
-
-    $('btnCloseDrawerAudio')?.addEventListener('click', () => this.toggleDrawer(null));
-    $('btnCloseDrawerVideo')?.addEventListener('click', () => this.toggleDrawer(null));
-    $('btnCloseDrawerSignal')?.addEventListener('click', () => this.toggleDrawer(null));
+    document.querySelectorAll('[data-close-drawer]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.toggleDrawer(null);
+      });
+    });
 
     const btnEco = $('btnEcoMode');
     if (btnEco) btnEco.onclick = () => this.h.onToggleEco();
-
-    // Botones "Ver imagen / Ocultar imagen" sin salir del Modo Ahorro
-    $('btnToggleEcoVideo')?.addEventListener('click', () => this.h.onToggleEcoVideo?.());
-    $('btnEcoPeekVideo')?.addEventListener('click', () => this.h.onToggleEcoVideo?.());
-    $('btnDrawerToggleVideo')?.addEventListener('click', () => this.h.onToggleEcoVideo?.());
 
     const btnMute = $('btnMuteAlerts');
     if (btnMute) btnMute.onclick = () => this.h.onMuteAlerts();
@@ -142,89 +135,26 @@ export class UIController {
           criticalOnly: $('cfgCriticalOnly')?.checked ?? false
         });
         if (modal) modal.classList.add('hidden');
-        this.flashAlert('info', 'Configuraciones guardadas');
+        this.flashAlert('info', 'Ajustes guardados');
       };
     }
   }
 
-  toggleDrawer(pillar) {
-    const next = this.openDrawer === pillar ? null : pillar;
-    this.openDrawer = next;
+  toggleDrawer(drawerId) {
+    const nextId = this.openDrawerId === drawerId ? null : drawerId;
+    this.openDrawerId = nextId;
 
-    const map = {
-      audio: ['tlAudio', 'drawerAudio'],
-      video: ['tlVideo', 'drawerVideo'],
-      signal: ['tlSignal', 'drawerSignal']
-    };
+    ['drawerAudio', 'drawerVideo', 'drawerSignal'].forEach((id) => {
+      const el = $(id);
+      if (el) el.classList.toggle('hidden', id !== nextId);
+    });
 
-    for (const [key, [pillId, drawerId]] of Object.entries(map)) {
-      const isOpen = next === key;
-      const pillEl = $(pillId);
-      const drawerEl = $(drawerId);
-      if (pillEl) {
-        pillEl.classList.toggle('is-open', isOpen);
-        pillEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-        const caret = pillEl.querySelector('.tl-caret');
-        if (caret) caret.textContent = isOpen ? '▴' : '▾';
-      }
-      if (drawerEl) {
-        drawerEl.classList.toggle('hidden', !isOpen);
-      }
-    }
-  }
-
-  setMode(mode) {
-    store.mode = mode;
-    document.body.classList.toggle('irl-mode', mode === 'irl');
-    if ($('btnModeStudio')) $('btnModeStudio').classList.toggle('active', mode === 'studio');
-    if ($('btnModeIrl')) $('btnModeIrl').classList.toggle('active', mode === 'irl');
-  }
-
-  /**
-   * Muestra/oculta la imagen en Modo Ahorro sin desactivar el ahorro ni detener el análisis en segundo plano
-   */
-  setEcoVideoState(ecoMode, showVideo) {
-    const hasSources = store.sources.size > 0;
-    document.body.classList.toggle('eco-active', Boolean(ecoMode));
-    document.body.classList.toggle('eco-peek', Boolean(ecoMode && showVideo));
-
-    const standbyBox = $('ecoStandbyOverlay');
-    const toggleBtn = $('btnToggleEcoVideo');
-    const drawerBtn = $('btnDrawerToggleVideo');
-
-    if (standbyBox) {
-      standbyBox.classList.toggle('hidden', !(ecoMode && !showVideo && hasSources));
-    }
-
-    const label = showVideo ? '🙈 Ocultar imagen' : '👁️ Ver imagen';
-    if (toggleBtn) {
-      toggleBtn.classList.toggle('hidden', !(ecoMode && hasSources));
-      toggleBtn.textContent = label;
-    }
-    if (drawerBtn) {
-      drawerBtn.classList.toggle('hidden', !(ecoMode && hasSources));
-      drawerBtn.textContent = label;
-    }
-  }
-
-  /**
-   * Muestra una ventana directamente sobre el reproductor cuando se detecta un anuncio en curso
-   */
-  setAdOverlay(adActive, adElapsedSec = 0) {
-    const banner = $('adOverlayBanner');
-    const timerEl = $('adOverlayTimer');
-    if (!banner) return;
-
-    if (!adActive) {
-      banner.classList.add('hidden');
-      return;
-    }
-
-    const sec = Math.max(1, Number(adElapsedSec) || 1);
-    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
-    const ss = String(sec % 60).padStart(2, '0');
-    if (timerEl) timerEl.textContent = `${mm}:${ss}`;
-    banner.classList.remove('hidden');
+    document.querySelectorAll('.tl-pill[data-drawer]').forEach((pill) => {
+      const target = pill.getAttribute('data-drawer');
+      const isOpen = target === nextId;
+      pill.classList.toggle('is-open', isOpen);
+      pill.setAttribute('aria-expanded', String(isOpen));
+    });
   }
 
   setTrafficLight(pillar, color, label) {
@@ -235,358 +165,338 @@ export class UIController {
     };
     const ids = pillMap[pillar];
     if (!ids) return;
-
-    const pillEl = $(ids[0]);
-    const textEl = $(ids[1]);
-    if (pillEl) {
-      const wasOpen = pillEl.classList.contains('is-open');
-      pillEl.className = `tl-pill ${color}${wasOpen ? ' is-open' : ''}`;
+    const pill = $(ids[0]);
+    const stateEl = $(ids[1]);
+    if (pill) {
+      pill.classList.remove('tl-green', 'tl-mamey', 'tl-red', 'tl-neutral');
+      pill.classList.add(`tl-${color || 'neutral'}`);
     }
-    if (textEl) textEl.textContent = sanitizeText(label, 34);
-
-    this.tlStates[pillar] = color;
-
-    const flagEl = $('redFlagBadge');
-    if (!flagEl) return;
-
-    const vals = Object.values(this.tlStates);
-    const hasRed = vals.includes('red');
-    const hasMamey = vals.includes('mamey');
-
-    if (hasRed) {
-      flagEl.className = 'red-flag';
-      flagEl.textContent = '🚩 ALERTA CRÍTICA EN DIRECTO';
-    } else if (hasMamey) {
-      flagEl.className = 'red-flag mamey-flag';
-      flagEl.textContent = '🚩 CALIDAD / AUDIO BAJANDO';
-    } else {
-      flagEl.className = 'red-flag hidden';
-    }
+    if (stateEl) stateEl.textContent = label;
   }
 
-  triggerScreenFlash(level = 'red') {
-    const now = Date.now();
-    if (now - this.lastFlashAt < 4500) return;
-    this.lastFlashAt = now;
-
+  triggerScreenFlash(color) {
     const overlay = $('screenFlashOverlay');
     if (!overlay) return;
-    overlay.className = `screen-flash ${level === 'mamey' ? 'flash-mamey' : 'flash-red'}`;
-    clearTimeout(this.flashOverlayTimer);
-    this.flashOverlayTimer = setTimeout(() => {
+    overlay.className = `screen-flash flash-${color}`;
+    clearTimeout(this.flashScreenTimer);
+    this.flashScreenTimer = setTimeout(() => {
       overlay.className = 'screen-flash hidden';
-    }, 1500);
+    }, 950);
   }
 
-  flashAlert(sev, msg) {
-    if (store.config.criticalOnly && sev === 'warning') return;
-    const toast = $('alertToast');
-    if (!toast) return;
-    toast.textContent = sanitizeText(msg, 200);
-    toast.className = `alert-toast ${sev === 'critical' ? 'crit' : sev === 'warning' ? 'warn' : 'info'}`;
-    clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => toast.classList.add('hidden'), 5000);
+  flashAlert(severity, message) {
+    const banner = $('alertBanner');
+    if (!banner) return;
+    banner.textContent = sanitizeText(message, 180);
+    banner.className = `alert-banner ${severity}`;
+    clearTimeout(this.alertTimer);
+    this.alertTimer = setTimeout(() => banner.classList.add('hidden'), 6500);
   }
 
   renderAll() {
-    const sources = [...store.sources.values()];
-    const chipsEl = $('activeChips');
+    this.renderChips();
+    this.renderTotals();
+    this.renderDiagnostics();
+  }
 
-    let totalViewers = 0;
+  renderChips() {
+    const row = $('activeStreamsChips');
+    if (!row) return;
+    if (store.sources.size === 0) {
+      row.replaceChildren();
+      return;
+    }
+
+    const chips = [];
+    for (const rawSrc of store.sources.values()) {
+      const vm = sourceViewModel(rawSrc);
+      const stClass = vm.status === STATUS.OK ? 'ok' : vm.status === STATUS.ERROR ? 'err' : 'warn';
+      const dot = h('span', { className: `dot ${stClass}` });
+      const title = h('span', {}, `${vm.platform.toUpperCase()} · ${vm.displayName}`);
+      const metaText = vm.viewers !== null ? `${vm.viewers.toLocaleString('es-ES')} viewers` : vm.status;
+      const meta = h('span', { className: 'muted' }, metaText);
+      const closeBtn = h('button', {
+        type: 'button',
+        title: 'Desconectar',
+        ariaLabel: `Desconectar ${vm.displayName}`,
+        onClick: () => this.h.onRemoveSource(vm.id)
+      }, '✕');
+      chips.push(h('div', { className: 'stream-chip' }, [dot, title, meta, closeBtn]));
+    }
+    row.replaceChildren(...chips);
+  }
+
+  renderTotals() {
+    let total = 0;
     let hasViewers = false;
-    let hasError = false;
-    let hasOk = false;
-
-    for (const s of sources) {
+    for (const s of store.sources.values()) {
       if (typeof s.viewers === 'number') {
-        totalViewers += s.viewers;
+        total += s.viewers;
         hasViewers = true;
       }
-      if (s.status === STATUS.ERROR) hasError = true;
-      if (s.status === STATUS.OK) hasOk = true;
     }
-
-    const viewersEl = $('totalViewers');
-    if (viewersEl) {
-      viewersEl.textContent = hasViewers ? totalViewers.toLocaleString('es-ES') : '—';
-    }
-
-    const globalBadge = $('globalStatusBadge');
-    if (globalBadge) {
-      if (sources.length === 0) {
-        globalBadge.textContent = 'EN ESPERA';
-        globalBadge.className = 'badge badge-neutral';
-      } else if (hasError) {
-        globalBadge.textContent = 'ERROR';
-        globalBadge.className = 'badge badge-crit';
-      } else if (hasOk) {
-        globalBadge.textContent = 'OK';
-        globalBadge.className = 'badge badge-ok';
-      } else {
-        globalBadge.textContent = 'CONECTANDO';
-        globalBadge.className = 'badge badge-warn';
-      }
-    }
-
-    if (chipsEl) {
-      const chipNodes = sources.map((s) => {
-        const vm = sourceViewModel(s);
-        const removeBtn = h('button', { type: 'button', 'aria-label': `Quitar ${vm.displayName}` }, '✕');
-        removeBtn.onclick = () => this.h.onRemoveSource(vm.id);
-        return h('span', { className: 'chip' }, `${vm.platform.toUpperCase()}: ${vm.displayName} `, removeBtn);
-      });
-      chipsEl.replaceChildren(...chipNodes);
-    }
+    const tvEl = $('totalViewers');
+    if (tvEl) tvEl.textContent = hasViewers ? total.toLocaleString('es-ES') : '—';
   }
 
   renderAudioMetrics(m) {
-    const badge = $('audioStateBadge');
-    const meterFill = $('audioMeterFill');
-    if (!m || m.status === STATUS.SIN_DATOS || typeof m.rmsDb !== 'number') {
+    const badge = $('audioStatusBadge');
+    const fill = $('audioMeterFill');
+
+    if (!m || m.status === STATUS.SIN_DATOS) {
       if (badge) {
-        badge.textContent = sanitizeText(m?.note || 'ESPERANDO', 36);
+        badge.textContent = m?.note || 'En espera';
         badge.className = 'badge badge-neutral';
       }
-      if ($('audioRms')) $('audioRms').textContent = '— dBFS';
-      if ($('audioPeak')) $('audioPeak').textContent = '— dBFS';
-      if ($('audioFloor')) $('audioFloor').textContent = '— dBFS';
-      if ($('audioDynamic')) $('audioDynamic').textContent = '— dB';
-      if (meterFill) meterFill.style.setProperty('width', '0%');
-      if ($('pillMute')) $('pillMute').textContent = '—';
-      if ($('pillVoice')) $('pillVoice').textContent = '—';
-      if ($('pillClip')) $('pillClip').textContent = '—';
-      if ($('pillNoise')) $('pillNoise').textContent = '—';
+      if ($('rmsDbVal')) $('rmsDbVal').textContent = '— dBFS';
+      if ($('peakDbVal')) $('peakDbVal').textContent = '— dBFS';
+      if ($('noiseFloorVal')) $('noiseFloorVal').textContent = '— dBFS';
+      if ($('voiceStateVal')) $('voiceStateVal').textContent = '—';
+      if (fill) fill.style.width = '0%';
       return;
     }
 
-    const ok = m.status === STATUS.OK;
-    const crit = m.muted || m.clipping || m.status === STATUS.ERROR;
+    const rms = Number(m.rmsDb ?? -60);
+    const peak = Number(m.peakDb ?? -60);
+    const noise = Number(m.noiseFloorDb ?? -60);
+
+    if ($('rmsDbVal')) $('rmsDbVal').textContent = `${rms.toFixed(1)} dBFS`;
+    if ($('peakDbVal')) $('peakDbVal').textContent = `${peak.toFixed(1)} dBFS`;
+    if ($('noiseFloorVal')) $('noiseFloorVal').textContent = `${noise.toFixed(1)} dBFS`;
+    if ($('voiceStateVal')) $('voiceStateVal').textContent = m.voiceLabel || 'Óptimo';
+
+    const pct = Math.max(0, Math.min(100, ((rms + 60) / 60) * 100));
+    if (fill) {
+      fill.style.width = `${pct}%`;
+      fill.style.background = m.clipping
+        ? '#ef4444'
+        : m.noisy || m.lowVoice
+          ? '#f97316'
+          : '#22c55e';
+    }
+
     if (badge) {
-      badge.textContent = ok ? 'OK' : crit ? 'FALLO' : 'REVISAR';
-      badge.className = `badge ${ok ? 'badge-ok' : crit ? 'badge-crit' : 'badge-warn'}`;
+      if (m.muted) {
+        badge.textContent = 'Silencio / Mute';
+        badge.className = 'badge badge-err';
+      } else if (m.clipping) {
+        badge.textContent = 'Saturando';
+        badge.className = 'badge badge-err';
+      } else if (m.noisy) {
+        badge.textContent = 'Interferencia';
+        badge.className = 'badge badge-warn';
+      } else if (m.lowVoice) {
+        badge.textContent = 'Voz baja';
+        badge.className = 'badge badge-warn';
+      } else {
+        badge.textContent = 'Óptimo OK';
+        badge.className = 'badge badge-ok';
+      }
     }
-
-    if ($('audioRms')) $('audioRms').textContent = `${m.rmsDb.toFixed(1)} dBFS`;
-    if ($('audioPeak')) $('audioPeak').textContent = `${m.peakDb.toFixed(1)} dBFS`;
-    if ($('audioFloor')) $('audioFloor').textContent = `${m.noiseFloorDb.toFixed(1)} dBFS`;
-    if ($('audioDynamic')) {
-      const dyn = typeof m.dynamicRangeDb === 'number' ? m.dynamicRangeDb : Math.max(0, m.rmsDb - m.noiseFloorDb);
-      $('audioDynamic').textContent = `${dyn.toFixed(1)} dB`;
-    }
-
-    const pct = Math.max(0, Math.min(100, ((m.rmsDb + 60) / 60) * 100));
-    if (meterFill) meterFill.style.setProperty('width', `${pct.toFixed(1)}%`);
-
-    if ($('pillMute')) $('pillMute').textContent = m.muted ? 'Silencio' : 'Con audio';
-    if ($('pillVoice')) $('pillVoice').textContent = m.voiceLabel || (m.lowVoice ? 'Bajo' : 'Óptimo');
-    if ($('pillClip')) $('pillClip').textContent = m.clipping ? 'Saturado' : 'Limpio';
-    if ($('pillNoise')) $('pillNoise').textContent = m.noisy ? 'Interferencia' : 'Sin ruido';
   }
 
-  renderVideoDetails(d) {
-    const badge = $('videoStateBadge');
-    if (!d) {
+  renderVideoDetails(v) {
+    const badge = $('videoStatusBadge');
+    if (!v) {
       if (badge) {
-        badge.textContent = 'ESPERANDO';
+        badge.textContent = 'En espera';
         badge.className = 'badge badge-neutral';
       }
-      if ($('videoResState')) $('videoResState').textContent = '—';
-      if ($('videoImageState')) $('videoImageState').textContent = '—';
-      if ($('videoFpsState')) $('videoFpsState').textContent = '—';
-      if ($('videoFrameMsState')) $('videoFrameMsState').textContent = '—';
-      if ($('videoDroppedState')) $('videoDroppedState').textContent = '—';
-      if ($('videoBitrateState')) $('videoBitrateState').textContent = '—';
-      if ($('videoPreviewOverlay')) $('videoPreviewOverlay').textContent = 'Esperando señal de video...';
+      if ($('vidResolutionVal')) $('vidResolutionVal').textContent = '—';
+      if ($('vidImageStateVal')) $('vidImageStateVal').textContent = '—';
+      if ($('vidFpsVal')) $('vidFpsVal').textContent = '—';
+      if ($('vidFrameTimeVal')) $('vidFrameTimeVal').textContent = '—';
+      if ($('vidDroppedVal')) $('vidDroppedVal').textContent = '—';
+      if ($('vidBitrateVal')) $('vidBitrateVal').textContent = '—';
       return;
     }
 
     if (badge) {
-      const ok = d.status === STATUS.OK;
-      const err = d.status === STATUS.ERROR;
-      badge.textContent = ok ? 'OK' : err ? 'FALLO' : 'BAJANDO';
-      badge.className = `badge ${ok ? 'badge-ok' : err ? 'badge-crit' : 'badge-warn'}`;
+      if (v.status === STATUS.ERROR) {
+        badge.textContent = 'Fallo de imagen';
+        badge.className = 'badge badge-err';
+      } else if (v.status === STATUS.ALERTA) {
+        badge.textContent = 'Calidad bajando';
+        badge.className = 'badge badge-warn';
+      } else {
+        badge.textContent = 'Fluida OK';
+        badge.className = 'badge badge-ok';
+      }
     }
 
-    if ($('videoResState')) $('videoResState').textContent = sanitizeText(d.resolutionText || '—', 32);
-    if ($('videoImageState')) $('videoImageState').textContent = sanitizeText(d.imageState || '—', 28);
-    if ($('videoFpsState')) $('videoFpsState').textContent = typeof d.fps === 'number' ? `${d.fps} fps` : '—';
-    if ($('videoFrameMsState')) $('videoFrameMsState').textContent = typeof d.frameMs === 'number' ? `${d.frameMs} ms` : '—';
-    if ($('videoDroppedState')) $('videoDroppedState').textContent = String(d.droppedFrames ?? 0);
-    if ($('videoBitrateState')) {
-      const br = typeof d.bitrateKbps === 'number' ? `${d.bitrateKbps} kbps` : '—';
-      const buf = typeof d.bufferAheadSec === 'number' ? ` · ${d.bufferAheadSec}s` : '';
-      $('videoBitrateState').textContent = `${br}${buf}`;
-    }
-    if ($('videoPreviewOverlay')) {
-      $('videoPreviewOverlay').textContent = sanitizeText(d.hudText || '', 60);
-    }
+    if ($('vidResolutionVal')) $('vidResolutionVal').textContent = v.resolutionText || '—';
+    if ($('vidImageStateVal')) $('vidImageStateVal').textContent = v.imageState || 'Fluida OK';
+    if ($('vidFpsVal')) $('vidFpsVal').textContent = typeof v.fps === 'number' ? `${v.fps} fps` : '—';
+    if ($('vidFrameTimeVal')) $('vidFrameTimeVal').textContent = typeof v.frameMs === 'number' ? `${v.frameMs} ms` : '—';
+    if ($('vidDroppedVal')) $('vidDroppedVal').textContent = String(v.droppedFrames ?? 0);
+
+    const br = typeof v.bitrateKbps === 'number' ? `${v.bitrateKbps} kbps` : '—';
+    const buf = typeof v.bufferAheadSec === 'number' ? `${v.bufferAheadSec} s` : '—';
+    if ($('vidBitrateVal')) $('vidBitrateVal').textContent = `${br} · ${buf}`;
   }
 
   renderSignalDetails(s) {
-    const badge = $('signalStateBadge');
+    const badge = $('signalStatusBadge');
     if (!s) {
       if (badge) {
-        badge.textContent = 'ESPERANDO';
+        badge.textContent = 'En espera';
         badge.className = 'badge badge-neutral';
       }
-      if ($('sigStatusState')) $('sigStatusState').textContent = '—';
-      if ($('sigPingState')) $('sigPingState').textContent = '—';
-      if ($('sigJitterState')) $('sigJitterState').textContent = '—';
-      if ($('sigBufferState')) $('sigBufferState').textContent = '—';
-      if ($('sigStabilityState')) $('sigStabilityState').textContent = '—';
-      if ($('sigChannelState')) $('sigChannelState').textContent = '—';
-      if ($('sigUptimeState')) $('sigUptimeState').textContent = '—';
-      if ($('sigChatState')) $('sigChatState').textContent = '—';
+      if ($('sigDetailStatusVal')) $('sigDetailStatusVal').textContent = '—';
+      if ($('sigPingVal')) $('sigPingVal').textContent = '—';
+      if ($('sigJitterVal')) $('sigJitterVal').textContent = '—';
+      if ($('sigBufferVal')) $('sigBufferVal').textContent = '—';
+      if ($('sigStabilityVal')) $('sigStabilityVal').textContent = '—';
+      if ($('sigChannelVal')) $('sigChannelVal').textContent = '—';
+      if ($('sigUptimeVal')) $('sigUptimeVal').textContent = '—';
+      if ($('sigChatVal')) $('sigChatVal').textContent = '—';
       return;
     }
 
     if (badge) {
-      const ok = s.status === STATUS.OK;
-      const err = s.status === STATUS.ERROR;
-      badge.textContent = ok ? 'ESTABLE' : err ? 'CAÍDA' : 'INESTABLE';
-      badge.className = `badge ${ok ? 'badge-ok' : err ? 'badge-crit' : 'badge-warn'}`;
+      if (s.status === STATUS.ERROR) {
+        badge.textContent = 'Sin señal';
+        badge.className = 'badge badge-err';
+      } else if (s.status === STATUS.ALERTA) {
+        badge.textContent = 'Inestable';
+        badge.className = 'badge badge-warn';
+      } else {
+        badge.textContent = 'Estable';
+        badge.className = 'badge badge-ok';
+      }
     }
 
-    if ($('sigStatusState')) $('sigStatusState').textContent = sanitizeText(s.detailStatus || '—', 32);
-    if ($('sigPingState')) $('sigPingState').textContent = typeof s.pingMs === 'number' ? `${s.pingMs} ms` : '—';
-    if ($('sigJitterState')) $('sigJitterState').textContent = typeof s.jitterMs === 'number' ? `±${s.jitterMs} ms` : '—';
-    if ($('sigBufferState')) $('sigBufferState').textContent = typeof s.bufferAheadSec === 'number' ? `${s.bufferAheadSec} s` : '—';
-    if ($('sigStabilityState')) $('sigStabilityState').textContent = sanitizeText(s.stabilityPct || '—', 12);
-    if ($('sigChannelState')) {
-      const v = typeof s.viewers === 'number' ? ` · ${s.viewers.toLocaleString('es-ES')}` : '';
-      $('sigChannelState').textContent = sanitizeText(`${s.channelLabel || '—'}${v}`, 36);
+    if ($('sigDetailStatusVal')) $('sigDetailStatusVal').textContent = s.detailStatus || 'Estable';
+    if ($('sigPingVal')) $('sigPingVal').textContent = typeof s.pingMs === 'number' ? `${s.pingMs} ms` : '—';
+    if ($('sigJitterVal')) $('sigJitterVal').textContent = typeof s.jitterMs === 'number' ? `${s.jitterMs} ms` : '—';
+    if ($('sigBufferVal')) $('sigBufferVal').textContent = typeof s.bufferAheadSec === 'number' ? `${s.bufferAheadSec} s` : '—';
+    if ($('sigStabilityVal')) $('sigStabilityVal').textContent = s.stabilityPct || '100%';
+    if ($('sigChannelVal')) {
+      const vw = typeof s.viewers === 'number' ? ` · ${s.viewers.toLocaleString('es-ES')}` : '';
+      $('sigChannelVal').textContent = `${s.channelLabel || '—'}${vw}`;
     }
-    if ($('sigUptimeState')) $('sigUptimeState').textContent = formatDuration(s.startedAt);
-    if ($('sigChatState')) $('sigChatState').textContent = sanitizeText(s.chatStatus || '—', 24);
+    if ($('sigUptimeVal')) $('sigUptimeVal').textContent = formatDuration(s.startedAt);
+    if ($('sigChatVal')) $('sigChatVal').textContent = s.chatStatus || '—';
+  }
+
+  enqueueChatMessage(msg) {
+    this.chatQueue.push(msg);
+    if (this.chatQueue.length > 200) this.chatQueue.shift();
   }
 
   appendSystemNotice(text) {
     const feed = $('chatFeed');
     if (!feed) return;
-    if (feed.querySelector('.empty-msg')) feed.replaceChildren();
-    const row = h('div', { className: 'chat-system-note' }, sanitizeText(text, 240));
-    feed.appendChild(row);
+    feed.appendChild(h('div', { className: 'chat-system' }, sanitizeText(text, 200)));
     feed.scrollTop = feed.scrollHeight;
-  }
-
-  enqueueChatMessage(msg) {
-    this.chatQueue.push(msg);
-  }
-
-  buildMessageBodyNodes(msg) {
-    const parts = Array.isArray(msg.parts) && msg.parts.length
-      ? msg.parts
-      : [{ type: 'text', value: msg.text }];
-
-    const nodes = [];
-    for (const part of parts) {
-      if (part?.type === 'emote' && isSafeEmoteUrl(part.url)) {
-        const code = sanitizeText(part.code || 'emote', 30);
-        nodes.push(
-          h('img', {
-            class: 'chat-emote',
-            src: part.url,
-            alt: code,
-            title: code,
-            loading: 'lazy'
-          })
-        );
-      } else {
-        const cleanVal = sanitizeText(part?.value ?? '', 500);
-        if (cleanVal) nodes.push(document.createTextNode(cleanVal));
-      }
-    }
-    return nodes;
   }
 
   flushChatQueue() {
     if (!this.chatQueue.length) return;
     const feed = $('chatFeed');
     if (!feed) return;
-    if (feed.querySelector('.empty-msg')) feed.replaceChildren();
-
-    const isAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+    const batch = this.chatQueue.splice(0, 30);
     const frag = document.createDocumentFragment();
 
-    for (const msg of this.chatQueue.splice(0, 35)) {
-      const tag = msg.platform === 'twitch' ? 'TW' : msg.platform === 'kick' ? 'KC' : 'YT';
-      const userStrong = h('strong', null, `${sanitizeText(msg.username, 40)}:`);
-      userStrong.style.setProperty('color', sanitizeHexColor(msg.color, '#93c5fd'));
+    for (const m of batch) {
+      const plat = h('span', { className: `plat-tag plat-${m.platform}` }, m.platform.slice(0, 2).toUpperCase());
+      const user = h('strong', { style: { color: sanitizeColor(m.color) } }, `${sanitizeText(m.username, 40)}: `);
+      const bodyNodes = [];
 
-      const roleBadge =
-        msg.role === 'broadcaster'
-          ? h('span', { className: 'role-badge host' }, 'HOST')
-          : msg.role === 'moderator'
-            ? h('span', { className: 'role-badge mod' }, 'MOD')
-            : null;
+      if (Array.isArray(m.parts) && m.parts.length) {
+        for (const p of m.parts) {
+          if (p.type === 'emote' && p.url) {
+            bodyNodes.push(h('img', {
+              className: 'chat-emote',
+              src: p.url,
+              alt: sanitizeText(p.code, 30),
+              loading: 'lazy'
+            }));
+          } else {
+            bodyNodes.push(document.createTextNode(sanitizeText(p.value, 500)));
+          }
+        }
+      } else {
+        bodyNodes.push(document.createTextNode(sanitizeText(m.text, 500)));
+      }
 
-      const row = h(
-        'div',
-        { className: 'chat-line' },
-        h('span', { className: `plat-mini ${tag.toLowerCase()}` }, tag),
-        roleBadge,
-        userStrong,
-        ' ',
-        ...this.buildMessageBodyNodes(msg)
-      );
-      frag.appendChild(row);
+      frag.appendChild(h('div', { className: 'chat-line' }, [plat, user, ...bodyNodes]));
     }
 
     feed.appendChild(frag);
-    while (feed.children.length > 160) {
+    while (feed.children.length > 140) {
       feed.removeChild(feed.firstChild);
     }
-    if (isAtBottom) {
-      feed.scrollTop = feed.scrollHeight;
-    }
+    feed.scrollTop = feed.scrollHeight;
   }
 
   updateRadar(items, stats) {
-    if ($('chatRate')) $('chatRate').textContent = `${stats.msgsPerMin ?? 0} msg/min`;
-    if ($('chatUnique')) $('chatUnique').textContent = `${stats.activeUsers ?? 0} únicos`;
     this.radarItems = Array.isArray(items) ? items : [];
-    if (this.radarIndex >= this.radarItems.length) this.radarIndex = 0;
+    const rateEl = $('chatRateBadge');
+    if (rateEl && stats) {
+      rateEl.textContent = `${stats.msgsPerMin || 0} msg/min`;
+    }
+    if (this.radarIndex >= this.radarItems.length) {
+      this.radarIndex = 0;
+    }
     this.renderRadarCard();
   }
 
   renderRadarCard() {
+    const box = $('radarCard');
     const counter = $('radarCounter');
-    const content = $('radarContent');
-    if (!content) return;
+    if (!box) return;
+
     if (!this.radarItems.length) {
-      if (counter) counter.textContent = '0/0';
-      content.replaceChildren(
-        document.createTextNode('Esperando mensajes repetidos (votos "1", canciones, preguntas)...')
+      if (counter) counter.textContent = '0 / 0';
+      box.replaceChildren(
+        h('p', { className: 'muted' }, 'Sin repeticiones destacadas en el chat todavía.')
       );
       return;
     }
 
+    if (counter) counter.textContent = `${this.radarIndex + 1} / ${this.radarItems.length}`;
     const item = this.radarItems[this.radarIndex];
-    const count = item.usersCount ?? item.count ?? 0;
-    const text = sanitizeText(item.text ?? item.label ?? '', 120);
-    const trend = item.trend || '•';
 
-    if (counter) counter.textContent = `${this.radarIndex + 1}/${this.radarItems.length}`;
+    const header = h('div', { className: 'radar-top' }, [
+      h('span', { className: 'badge badge-ok' }, `${item.count}× en chat · ${item.uniqueUsers} usuarios`),
+      h('div', { className: 'inline-actions' }, [
+        h('button', {
+          type: 'button',
+          className: 'btn-ghost btn-xs',
+          onClick: () => this.h.onRadarPin(item.key)
+        }, item.pinned ? '📌 Fijado' : '📌'),
+        h('button', {
+          type: 'button',
+          className: 'btn-ghost btn-xs',
+          onClick: () => this.h.onRadarHide(item.key)
+        }, '✕')
+      ])
+    ]);
 
-    const pinBtn = h('button', { className: 'btn-ghost btn-xs', type: 'button' }, item.pinned ? 'Soltar' : 'Fijar');
-    pinBtn.onclick = () => this.h.onRadarPin(item.key);
+    const label = h('p', { className: 'radar-phrase' }, sanitizeText(item.label, 140));
+    box.replaceChildren(header, label);
+  }
 
-    const hideBtn = h('button', { className: 'btn-ghost btn-xs', type: 'button' }, 'Ocultar');
-    hideBtn.onclick = () => this.h.onRadarHide(item.key);
+  renderDiagnostics() {
+    const box = $('diagList');
+    if (!box) return;
+    if (!store.diagnostics || store.diagnostics.size === 0) {
+      box.replaceChildren(h('p', { className: 'muted' }, 'Aún no hay canales conectados.'));
+      return;
+    }
 
-    const row = h(
-      'div',
-      { className: 'radar-item-row' },
-      h(
-        'div',
-        null,
-        h('span', { className: 'badge badge-ok' }, sanitizeText(item.category || 'TEMA', 20)),
-        ' ',
-        h('strong', null, `${count}x ${text} ${trend}`)
-      ),
-      h('div', null, pinBtn, ' ', hideBtn)
-    );
-    content.replaceChildren(row);
+    const rows = [];
+    for (const d of store.diagnostics.values()) {
+      const ok = d.status === STATUS.OK;
+      rows.push(
+        h('div', { className: 'diag-item' }, [
+          h('strong', {}, `${ok ? '🟢' : '🔴'} ${d.name}`),
+          h('span', { className: 'muted' }, d.errorCause || d.lastResponse || d.status)
+        ])
+      );
+    }
+    box.replaceChildren(...rows);
   }
 
   updateQuotaUi() {}
