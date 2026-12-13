@@ -28,6 +28,8 @@ export class UIController {
     this.radarItems = [];
     this.radarIndex = 0;
     this.chatQueue = [];
+    this.tlStates = { audio: 'neutral', video: 'neutral', signal: 'neutral' };
+    this.lastFlashAt = 0;
     this.bindEvents();
     setInterval(() => this.flushChatQueue(), 180);
   }
@@ -165,7 +167,63 @@ export class UIController {
     const btn = $('btnCaptureAudio');
     if (!btn) return;
     btn.classList.toggle('active', active);
-    btn.textContent = active ? '⏹️ Detener muestreo' : '🎙️ Analizar audio';
+    btn.textContent = active ? '⏹️ Detener audio' : '🎙️ Analizar audio';
+  }
+
+  /**
+   * Actualiza cada luz del semáforo ('audio' | 'video' | 'signal')
+   * color: 'green' | 'mamey' | 'red' | 'neutral'
+   */
+  setTrafficLight(pillar, color, label) {
+    const pillMap = {
+      audio: ['tlAudio', 'tlAudioState'],
+      video: ['tlVideo', 'tlVideoState'],
+      signal: ['tlSignal', 'tlSignalState']
+    };
+    const ids = pillMap[pillar];
+    if (!ids) return;
+
+    const pillEl = $(ids[0]);
+    const textEl = $(ids[1]);
+    if (pillEl) pillEl.className = `tl-pill ${color}`;
+    if (textEl) textEl.textContent = sanitizeText(label, 34);
+
+    this.tlStates[pillar] = color;
+
+    const flagEl = $('redFlagBadge');
+    if (!flagEl) return;
+
+    const vals = Object.values(this.tlStates);
+    const hasRed = vals.includes('red');
+    const hasMamey = vals.includes('mamey');
+
+    if (hasRed) {
+      flagEl.className = 'red-flag';
+      flagEl.textContent = '🚩 ALERTA CRÍTICA EN DIRECTO';
+    } else if (hasMamey) {
+      flagEl.className = 'red-flag mamey-flag';
+      flagEl.textContent = '🚩 CALIDAD / AUDIO BAJANDO';
+    } else {
+      flagEl.className = 'red-flag hidden';
+    }
+  }
+
+  /**
+   * Flash visual periférico en pantalla ('red' | 'mamey')
+   * Funciona incluso cuando el sonido/voz está desactivado para guiar al streamer sin interrumpirlo.
+   */
+  triggerScreenFlash(level = 'red') {
+    const now = Date.now();
+    if (now - this.lastFlashAt < 4500) return;
+    this.lastFlashAt = now;
+
+    const overlay = $('screenFlashOverlay');
+    if (!overlay) return;
+    overlay.className = `screen-flash ${level === 'mamey' ? 'flash-mamey' : 'flash-red'}`;
+    clearTimeout(this.flashOverlayTimer);
+    this.flashOverlayTimer = setTimeout(() => {
+      overlay.className = 'screen-flash hidden';
+    }, 1500);
   }
 
   flashAlert(sev, msg) {
@@ -232,7 +290,7 @@ export class UIController {
 
     if (audioSel) {
       const prevVal = audioSel.value;
-      const optNodes = [h('option', { value: 'auto' }, 'Automática (primer stream activo)')];
+      const optNodes = [h('option', { value: 'auto' }, 'Fuente automática')];
       for (const s of sources) {
         const vm = sourceViewModel(s);
         optNodes.push(h('option', { value: vm.id }, `${vm.platform.toUpperCase()}: ${vm.displayName}`));
@@ -330,7 +388,7 @@ export class UIController {
     const meterFill = $('audioMeterFill');
     if (!m || m.status === STATUS.SIN_DATOS) {
       if (badge) {
-        badge.textContent = sanitizeText(m?.note || 'LISTO PARA MUESTREO', 40);
+        badge.textContent = sanitizeText(m?.note || 'LISTO · 30s OK / 5s FALLO', 40);
         badge.className = 'badge badge-neutral';
       }
       if ($('audioRms')) $('audioRms').textContent = '— dBFS';
@@ -345,9 +403,10 @@ export class UIController {
     }
 
     const ok = m.status === STATUS.OK;
+    const crit = m.status === STATUS.ERROR;
     if (badge) {
       badge.textContent = m.sourceNote ? `${ok ? 'OK' : m.status} · ${m.sourceNote}` : ok ? 'OK' : m.status;
-      badge.className = `badge ${ok ? 'badge-ok' : 'badge-warn'}`;
+      badge.className = `badge ${ok ? 'badge-ok' : crit ? 'badge-crit' : 'badge-warn'}`;
     }
 
     if ($('audioRms')) $('audioRms').textContent = typeof m.rmsDb === 'number' ? `${m.rmsDb.toFixed(1)} dBFS` : '— dBFS';
@@ -360,7 +419,7 @@ export class UIController {
     if ($('pillMute')) $('pillMute').textContent = m.muted ? 'Silencio' : 'Con audio';
     if ($('pillVoice')) $('pillVoice').textContent = m.voiceLabel || (m.lowVoice ? 'Bajo' : 'Óptimo');
     if ($('pillClip')) $('pillClip').textContent = m.clipping ? 'Saturado' : 'Limpio';
-    if ($('pillNoise')) $('pillNoise').textContent = m.noisy ? 'Ruido alto' : 'Sin ruido';
+    if ($('pillNoise')) $('pillNoise').textContent = m.noisy ? 'Interferencia' : 'Sin ruido';
   }
 
   renderVideoSummary(metrics, hypeScore) {
@@ -369,7 +428,7 @@ export class UIController {
         ? 'Congelada'
         : metrics?.blackScreen
           ? 'Pantalla negra'
-          : sanitizeText(metrics?.signalLabel || 'Señal OK', 32);
+          : sanitizeText(metrics?.signalLabel || 'Señal OK', 34);
     }
 
     const hasFps = typeof metrics?.fps === 'number';
