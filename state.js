@@ -1,3 +1,11 @@
+import {
+  SAFE_REGEX,
+  parseSingleStreamToken,
+  safeStorageGet,
+  safeStorageSet,
+  sanitizeText
+} from './security.js';
+
 export const STATUS = {
   OK: 'OK',
   CONECTANDO: 'CONECTANDO',
@@ -14,19 +22,17 @@ function loadConfig() {
     workerUrl: DEFAULT_WORKER_URL,
     soundEnabled: true,
     voiceEnabled: true,
-    criticalOnly: false,
-    twitchToken: ''
+    criticalOnly: false
   };
-  try {
-    const saved = JSON.parse(localStorage.getItem(CONFIG_STORAGE_KEY) || '{}');
-    return {
-      ...defaults,
-      ...saved,
-      workerUrl: DEFAULT_WORKER_URL
-    };
-  } catch {
-    return defaults;
-  }
+  const saved = safeStorageGet(CONFIG_STORAGE_KEY, {});
+  if (!saved || typeof saved !== 'object') return defaults;
+
+  return {
+    workerUrl: DEFAULT_WORKER_URL,
+    soundEnabled: saved.soundEnabled !== false,
+    voiceEnabled: saved.voiceEnabled !== false && saved.voiceAlerts !== false,
+    criticalOnly: Boolean(saved.criticalOnly)
+  };
 }
 
 export const store = {
@@ -35,7 +41,15 @@ export const store = {
   ecoMode: false,
   demoMode: false,
   adActive: false,
+  alertsMutedUntil: 0,
   audioMasterId: 'auto',
+  ui: {
+    activeTab: 'live',
+    drawerOpen: false
+  },
+  auth: {
+    user: null
+  },
   sources: new Map(),
   diagnostics: new Map(),
   markers: []
@@ -43,38 +57,73 @@ export const store = {
 
 export function saveConfig(cfg) {
   store.config = {
-    ...store.config,
-    ...cfg,
-    workerUrl: DEFAULT_WORKER_URL
+    workerUrl: DEFAULT_WORKER_URL,
+    soundEnabled: cfg?.soundEnabled !== undefined ? Boolean(cfg.soundEnabled) : store.config.soundEnabled,
+    voiceEnabled: cfg?.voiceEnabled !== undefined ? Boolean(cfg.voiceEnabled) : store.config.voiceEnabled,
+    criticalOnly: cfg?.criticalOnly !== undefined ? Boolean(cfg.criticalOnly) : store.config.criticalOnly
   };
-  try {
-    const { workerUrl: _ignored, ...userPrefs } = store.config;
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(userPrefs));
-  } catch { /* ignore */ }
+  const { workerUrl: _ignored, ...userPrefs } = store.config;
+  safeStorageSet(CONFIG_STORAGE_KEY, userPrefs);
 }
 
 export function setDiagnostic(key, info) {
-  store.diagnostics.set(key, {
+  const safeKey = sanitizeText(key, 80);
+  if (!safeKey) return;
+  store.diagnostics.set(safeKey, {
     ...info,
+    name: sanitizeText(info?.name || safeKey, 80),
+    lastResponse: sanitizeText(info?.lastResponse || '', 180),
+    errorCause: sanitizeText(info?.errorCause || '', 180),
     updatedAt: new Date().toLocaleTimeString('es-ES', { hour12: false })
   });
 }
 
 export function getSavedKickChatId(slug) {
-  try {
-    const map = JSON.parse(localStorage.getItem(KICK_CHAT_MAP_KEY) || '{}');
-    return map[slug.toLowerCase()] || null;
-  } catch {
-    return null;
-  }
+  const cleanSlug = String(slug || '').toLowerCase();
+  if (!SAFE_REGEX.kick.test(cleanSlug)) return null;
+  const map = safeStorageGet(KICK_CHAT_MAP_KEY, {});
+  const val = Number(map?.[cleanSlug]);
+  return Number.isInteger(val) && val > 0 ? val : null;
 }
 
 export function saveKickChatId(slug, chatroomId) {
-  try {
-    const map = JSON.parse(localStorage.getItem(KICK_CHAT_MAP_KEY) || '{}');
-    map[slug.toLowerCase()] = Number(chatroomId);
-    localStorage.setItem(KICK_CHAT_MAP_KEY, JSON.stringify(map));
-  } catch { /* ignore */ }
+  const cleanSlug = String(slug || '').toLowerCase();
+  const numId = Number(chatroomId);
+  if (!SAFE_REGEX.kick.test(cleanSlug) || !Number.isInteger(numId) || numId <= 0) return;
+  const map = safeStorageGet(KICK_CHAT_MAP_KEY, {});
+  map[cleanSlug] = numId;
+  safeStorageSet(KICK_CHAT_MAP_KEY, map);
+}
+
+export function computeCapabilities(source) {
+  const isHls = Boolean(source?.hasHls || source?.videoMetrics?.fps);
+  return {
+    hls: isHls,
+    audio: isHls,
+    fps: isHls,
+    bitrate: isHls && Boolean(source?.videoMetrics?.bitrateKbps),
+    viewers: typeof source?.viewers === 'number',
+    uptime: typeof source?.startedAt === 'number' && source.startedAt > 0,
+    chat: !source?.ytNoApiKey
+  };
+}
+
+export function sourceViewModel(source) {
+  const caps = computeCapabilities(source);
+  return {
+    id: source.id,
+    platform: source.platform,
+    slug: source.slug,
+    displayName: sanitizeText(source.displayName || source.slug, 60),
+    title: sanitizeText(source.title || '', 140) || null,
+    status: source.status,
+    viewers: caps.viewers ? source.viewers : null,
+    startedAt: caps.uptime ? source.startedAt : null,
+    fps: caps.fps ? source.videoMetrics.fps : null,
+    bitrateKbps: caps.bitrate ? source.videoMetrics.bitrateKbps : null,
+    errorCause: source.errorCause ? sanitizeText(source.errorCause, 180) : null,
+    capabilities: caps
+  };
 }
 
 export function parseStreamInputs(raw) {
@@ -88,63 +137,18 @@ export function parseStreamInputs(raw) {
   const seen = new Set();
 
   for (const token of tokens) {
-    let parsed = null;
-
-    // 1. YouTube por ID de video (watch?v=, youtu.be/, /live/, /shorts/)
-    const ytIdMatch = token.match(/(?:youtube\.com\/(?:watch\?.*v=|live\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
-    if (ytIdMatch) {
-      const videoId = ytIdMatch[1];
-      parsed = {
-        id: `youtube:${videoId}`,
-        platform: 'youtube',
-        slug: videoId,
-        videoId
-      };
+    // Normaliza atajos rápidos (ej. twitch.tv/canal sin https://) antes de validar
+    let normalized = token;
+    if (/^(?:www\.|m\.)?(?:twitch\.tv|kick\.com|youtube\.com|youtu\.be)\//i.test(token)) {
+      normalized = `https://${token}`;
+    } else if (/^@[a-zA-Z0-9_.-]{3,30}$/.test(token)) {
+      normalized = `youtube:${token}`;
     }
 
-    // 2. YouTube por @handle
-    if (!parsed) {
-      const ytHandleMatch = token.match(/(?:youtube\.com\/|^)(@[a-zA-Z0-9_.-]{2,40})/);
-      if (ytHandleMatch) {
-        const handle = ytHandleMatch[1];
-        parsed = {
-          id: `youtube:${handle.toLowerCase()}`,
-          platform: 'youtube',
-          slug: handle,
-          handle
-        };
-      }
-    }
-
-    // 3. Twitch
-    if (!parsed) {
-      const twMatch = token.match(/(?:twitch\.tv\/|^tw:)([a-zA-Z0-9_]{2,30})/i);
-      if (twMatch) {
-        const slug = twMatch[1].toLowerCase();
-        parsed = {
-          id: `twitch:${slug}`,
-          platform: 'twitch',
-          slug
-        };
-      }
-    }
-
-    // 4. Kick
-    if (!parsed) {
-      const kcMatch = token.match(/(?:kick\.com\/|^kc:)([a-zA-Z0-9_-]{2,40})/i);
-      if (kcMatch) {
-        const slug = kcMatch[1].toLowerCase();
-        parsed = {
-          id: `kick:${slug}`,
-          platform: 'kick',
-          slug
-        };
-      }
-    }
-
-    if (parsed && !seen.has(parsed.id)) {
-      seen.add(parsed.id);
-      items.push(parsed);
+    const res = parseSingleStreamToken(normalized);
+    if (res.ok && res.item && !seen.has(res.item.id)) {
+      seen.add(res.item.id);
+      items.push(res.item);
     }
   }
 
