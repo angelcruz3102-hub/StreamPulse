@@ -1,9 +1,10 @@
-const CACHE_NAME = 'streampulse-shell-v2.0.5';
+const CACHE_NAME = 'streampulse-shell-v2.1.1';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
+  './security.js',
   './state.js',
   './app.js',
   './audio-engine.js',
@@ -35,16 +36,20 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
   if (event.request.method !== 'GET') return;
+
+  const url = new URL(event.request.url);
+  // Solo cachear recursos propios del mismo origen; nunca Worker ni terceros
   if (url.origin !== self.location.origin) return;
   if (url.pathname.endsWith('.m3u8') || url.pathname.endsWith('.ts')) return;
 
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        if (res && res.ok && res.type === 'basic') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
         return res;
       })
       .catch(() => caches.match(event.request))
