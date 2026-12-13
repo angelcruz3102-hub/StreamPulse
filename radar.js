@@ -60,6 +60,15 @@ export class ChatRadar {
     this.currentIndex = 0;
   }
 
+  clear() {
+    this.events = [];
+    this.previousCounts.clear();
+  }
+
+  removeSource(sourceId) {
+    this.events = this.events.filter((e) => e.sourceId !== sourceId);
+  }
+
   ingest(msg) {
     if (!msg || typeof msg !== 'object') return;
     const rawClean = sanitizeText(msg.text, 500);
@@ -68,6 +77,7 @@ export class ChatRadar {
     if (!normText || !userId) return;
 
     this.events.push({
+      sourceId: msg.sourceId || '',
       userId,
       rawText: rawClean,
       normText,
