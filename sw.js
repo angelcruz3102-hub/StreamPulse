@@ -1,4 +1,4 @@
-const CACHE_NAME = 'streampulse-shell-v2.5.0';
+const CACHE_NAME = 'streampulse-shell-v2.6.0';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -12,7 +12,6 @@ const SHELL_ASSETS = [
   './radar.js',
   './hype.js',
   './alerts.js',
-  './room.js',
   './ui.js',
   './connectors/twitch.js',
   './connectors/kick.js',
