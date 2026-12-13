@@ -1,4 +1,4 @@
-import { STATUS, store, saveConfig, parseStreamInputs } from './state.js';
+import { STATUS, store, saveConfig, setDiagnostic, parseStreamInputs } from './state.js';
 import { TwitchConnector } from './connectors/twitch.js';
 import { KickConnector } from './connectors/kick.js';
 import { YouTubeConnector } from './connectors/youtube.js';
@@ -9,9 +9,36 @@ import { HypeEngine } from './hype.js';
 import { AlertManager } from './alerts.js';
 import { ModeratorRoom } from './room.js';
 import { UIController } from './ui.js';
+import {
+  SAFE_REGEX,
+  h,
+  sanitizeCsvCell,
+  sanitizeFilename,
+  sanitizeText
+} from './security.js';
 
 const connectors = new Map();
 let demoInterval = null;
+
+// Manejo global de errores sin filtrar trazas ni credenciales en pantalla
+window.addEventListener('error', (e) => {
+  const code = `ERR-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+  setDiagnostic(`sys:${code}`, {
+    name: `Sistema (${code})`,
+    status: STATUS.ERROR,
+    errorCause: sanitizeText(e.message || 'Error inesperado de ejecución', 120)
+  });
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+  const code = `PRM-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+  const reason = e.reason?.message || String(e.reason || 'Operación asíncrona cancelada');
+  setDiagnostic(`sys:${code}`, {
+    name: `Sistema (${code})`,
+    status: STATUS.ERROR,
+    errorCause: sanitizeText(reason, 120)
+  });
+});
 
 const alerts = new AlertManager((sev, msg) => ui.flashAlert(sev, msg));
 const radar = new ChatRadar();
@@ -25,7 +52,12 @@ const audioEngine = new AudioEngine(
   (sourceId, code, spoken) => {
     const src = store.sources.get(sourceId);
     const name = src ? src.platform.toUpperCase() : 'Stream';
-    alerts.trigger(name, code, `${name}: ${spoken}`, code === 'AUDIO_MUTED' || code === 'AUDIO_CLIPPING' ? 'critical' : 'warning');
+    alerts.trigger(
+      name,
+      code,
+      `${name}: ${spoken}`,
+      code === 'AUDIO_MUTED' || code === 'AUDIO_CLIPPING' ? 'critical' : 'warning'
+    );
   }
 );
 
@@ -47,11 +79,10 @@ const videoEngine = new VideoEngine(
 );
 
 const room = new ModeratorRoom((snapshot) => {
-  // Vista de solo lectura para moderador
   const banner = document.getElementById('modeBanner');
   banner.textContent = '👁️ SALA DE MODERADOR (SOLO LECTURA P2P CIFRADA)';
   banner.className = 'top-banner room-mode';
-  document.getElementById('totalViewers').textContent = snapshot.totalViewers ?? '—';
+  document.getElementById('totalViewers').textContent = sanitizeText(snapshot.totalViewers ?? '—', 20);
   if (Array.isArray(snapshot.radarTop)) {
     ui.updateRadar(snapshot.radarTop, snapshot.chatStats || { msgsPerMin: 0, activeUsers: 0 });
   }
@@ -93,11 +124,12 @@ const ui = new UIController({
   onMuteAlerts: () => {
     alerts.muteFor(5);
     document.getElementById('btnMuteAlerts').textContent = '🔇';
-    setTimeout(() => { document.getElementById('btnMuteAlerts').textContent = '🔊'; }, 300000);
+    setTimeout(() => {
+      document.getElementById('btnMuteAlerts').textContent = '🔊';
+    }, 300000);
   },
   onManualMarker: () => addMarker('Marca manual', false),
   onExport: (fmt) => exportMarkers(fmt),
-  onCreateTwitchClip: () => createTwitchClip(),
   onCreateRoom: async () => {
     try {
       const url = await room.createHostRoom(() => ({
@@ -107,14 +139,32 @@ const ui = new UIController({
       }));
       const box = document.getElementById('roomShareBox');
       box.classList.remove('hidden');
-      box.innerHTML = `<span>Enlace moderador:</span><input type="text" readonly value="${url}" /><button class="btn-primary btn-xs" type="button">Copiar</button>`;
-      box.querySelector('button').onclick = () => navigator.clipboard?.writeText(url);
+
+      const inputEl = h('input', {
+        type: 'text',
+        readonly: true,
+        value: url,
+        'aria-label': 'Enlace cifrado para moderadores'
+      });
+      const copyBtn = h('button', { className: 'btn-primary btn-xs', type: 'button' }, 'Copiar');
+      copyBtn.onclick = () => {
+        navigator.clipboard?.writeText(url);
+        ui.flashAlert('info', 'Enlace de moderador copiado');
+      };
+
+      box.replaceChildren(h('span', null, 'Enlace moderador:'), inputEl, copyBtn);
     } catch (err) {
-      alert(`No se pudo crear la sala P2P: ${err.message}`);
+      ui.flashAlert('warning', `No se pudo crear la sala P2P: ${sanitizeText(err.message, 80)}`);
     }
   },
-  onRadarPin: (key) => { radar.pin(key); refreshRadar(); },
-  onRadarHide: (key) => { radar.hide(key); refreshRadar(); },
+  onRadarPin: (key) => {
+    radar.pin(key);
+    refreshRadar();
+  },
+  onRadarHide: (key) => {
+    radar.hide(key);
+    refreshRadar();
+  },
   onToggleDemo: () => toggleDemoMode()
 });
 
@@ -123,6 +173,11 @@ function connectFromText(raw) {
   alerts.requestWakeLock();
 
   const items = parseStreamInputs(raw);
+  if (!items.length) {
+    ui.flashAlert('warning', 'Enlace no válido. Usa URLs de Twitch, Kick o YouTube.');
+    return;
+  }
+
   for (const item of items) {
     if (store.sources.has(item.id)) continue;
 
@@ -133,6 +188,7 @@ function connectFromText(raw) {
       status: STATUS.CONECTANDO,
       chatStatus: STATUS.CONECTANDO,
       live: false,
+      hasHls: false,
       viewers: null,
       startedAt: null,
       playbackUrl: null,
@@ -169,21 +225,39 @@ function mountPlayerForSource(src) {
 
   if (src.platform === 'youtube') {
     videoEngine.mountYouTubeIframe(src, stage);
-    if (src.ytNoApiKey && src.videoId) {
+    if (src.ytNoApiKey && src.videoId && SAFE_REGEX.ytVideo.test(src.videoId)) {
       const box = document.getElementById('ytEmbedChatBox');
-      box.classList.remove('hidden');
-      box.innerHTML = `<iframe src="https://www.youtube.com/live_chat?v=${encodeURIComponent(src.videoId)}&embed_domain=${encodeURIComponent(location.hostname || 'localhost')}" title="Chat YouTube"></iframe>`;
+      if (box) {
+        box.classList.remove('hidden');
+        const chatUrl = new URL('https://www.youtube.com/live_chat');
+        chatUrl.searchParams.set('v', src.videoId);
+        chatUrl.searchParams.set('embed_domain', location.hostname || 'localhost');
+        const iframe = h('iframe', {
+          src: chatUrl.toString(),
+          title: 'Chat en vivo de YouTube',
+          referrerpolicy: 'strict-origin-when-cross-origin',
+          loading: 'lazy'
+        });
+        box.replaceChildren(iframe);
+      }
     }
   } else if (src.platform === 'kick') {
-    // Chat oficial de Kick como fallback cuando Pusher está caído
-    if (src.kickChatEmbed) {
+    if (src.kickChatEmbed && SAFE_REGEX.kick.test(src.slug)) {
       const box = document.getElementById('ytEmbedChatBox');
       if (box && !box.querySelector(`[data-kick-chat="${src.slug}"]`)) {
         box.classList.remove('hidden');
-        box.innerHTML = `<iframe data-kick-chat="${src.slug}" src="https://kick.com/popout/${encodeURIComponent(src.slug)}/chat" title="Chat Kick"></iframe>`;
+        const chatUrl = new URL(`https://kick.com/popout/${encodeURIComponent(src.slug)}/chat`);
+        const iframe = h('iframe', {
+          src: chatUrl.toString(),
+          title: `Chat oficial de Kick (${src.slug})`,
+          referrerpolicy: 'strict-origin-when-cross-origin',
+          loading: 'lazy',
+          dataset: { kickChat: src.slug }
+        });
+        box.replaceChildren(iframe);
       }
     }
-    // Evita re-montar si el player ya existe (por ejemplo al venir de activateChatEmbedFallback)
+
     if (!videoEngine.players.has(src.id)) {
       if (src.playbackUrl) {
         videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
@@ -195,7 +269,7 @@ function mountPlayerForSource(src) {
         videoEngine.mountKickIframe(src, stage);
       }
     }
-    // Solo mostramos el aviso si NO hay HLS y NO hay audio activo (evita el flash previo a MANIFEST_PARSED)
+
     if (!src.playbackUrl && !audioEngine.activeSourceId) {
       ui.renderAudioMetrics({
         status: STATUS.SIN_DATOS,
@@ -214,6 +288,7 @@ function mountPlayerForSource(src) {
         videoEngine.mountTwitchIframe(src, stage);
       }
     }
+
     if (!src.playbackUrl && !audioEngine.activeSourceId) {
       ui.renderAudioMetrics({
         status: STATUS.SIN_DATOS,
@@ -245,6 +320,11 @@ function removeSource(id) {
   if (store.sources.size === 0) {
     document.getElementById('videoContainer').classList.add('hidden');
     document.getElementById('videoPlaceholder').classList.remove('hidden');
+    const embedChat = document.getElementById('ytEmbedChatBox');
+    if (embedChat) {
+      embedChat.replaceChildren();
+      embedChat.classList.add('hidden');
+    }
   }
   ui.renderAll();
 }
@@ -283,47 +363,40 @@ function addMarker(label, isAuto) {
   store.markers.push({
     timestamp: new Date().toISOString(),
     streamTime: firstLive ? `${hh}:${mm}:${ss}` : new Date().toLocaleTimeString('es-ES'),
-    label,
-    auto: isAuto
+    label: sanitizeText(label, 140),
+    auto: Boolean(isAuto)
   });
   ui.renderMarkers();
 }
 
 function exportMarkers(fmt) {
   if (!store.markers.length) return;
+  const safeFmt = fmt === 'csv' ? 'csv' : 'json';
   let content = '';
-  let mime = 'application/json';
-  if (fmt === 'csv') {
-    mime = 'text/csv';
-    content = 'timestamp,stream_time,label,auto\n' +
-      store.markers.map((m) => `"${m.timestamp}","${m.streamTime}","${m.label}",${m.auto}`).join('\n');
+  let mime = 'application/json;charset=utf-8';
+
+  if (safeFmt === 'csv') {
+    mime = 'text/csv;charset=utf-8';
+    const rows = store.markers.map((m) =>
+      [
+        sanitizeCsvCell(m.timestamp),
+        sanitizeCsvCell(m.streamTime),
+        sanitizeCsvCell(m.label),
+        m.auto ? 'true' : 'false'
+      ].join(',')
+    );
+    content = 'timestamp,stream_time,label,auto\n' + rows.join('\n');
   } else {
     content = JSON.stringify(store.markers, null, 2);
   }
-  const blob = new Blob([content], { type: mime });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `streampulse-marcadores.${fmt}`;
-  a.click();
-}
 
-async function createTwitchClip() {
-  const twConn = [...connectors.values()].find((c) => c.broadcasterId);
-  if (!twConn || !store.config.twitchToken) return;
-  try {
-    const res = await fetch(`https://api.twitch.tv/helix/clips?broadcaster_id=${encodeURIComponent(twConn.broadcasterId)}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${store.config.twitchToken}`,
-        'Client-Id': 'kimne78kx3ncx6brgo4mv6wki5h1ko'
-      }
-    });
-    const json = await res.json();
-    const editUrl = json?.data?.[0]?.edit_url;
-    if (editUrl) addMarker(`Clip Twitch: ${editUrl}`, false);
-  } catch (err) {
-    alert(`Error creando clip Twitch: ${err.message}`);
-  }
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${sanitizeFilename('streampulse-marcadores')}.${safeFmt}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function toggleDemoMode() {
@@ -344,14 +417,30 @@ function toggleDemoMode() {
   banner.className = 'top-banner';
 
   store.sources.set('demo:twitch', {
-    id: 'demo:twitch', platform: 'twitch', slug: 'demo_estudio', displayName: 'Demo_Estudio',
-    title: 'Directo de prueba multiplataforma', status: STATUS.OK, live: true,
-    viewers: 1420, startedAt: Date.now() - 4800000, videoMetrics: { light: 'green', fps: 60 }
+    id: 'demo:twitch',
+    platform: 'twitch',
+    slug: 'demo_estudio',
+    displayName: 'Demo_Estudio',
+    title: 'Directo de prueba multiplataforma',
+    status: STATUS.OK,
+    live: true,
+    hasHls: true,
+    viewers: 1420,
+    startedAt: Date.now() - 4800000,
+    videoMetrics: { light: 'green', fps: 60 }
   });
   store.sources.set('demo:kick', {
-    id: 'demo:kick', platform: 'kick', slug: 'demo_irl', displayName: 'Demo_IRL',
-    title: 'Caminando IRL en la calle', status: STATUS.OK, live: true,
-    viewers: 830, startedAt: Date.now() - 4800000, videoMetrics: { light: 'green', fps: 60 }
+    id: 'demo:kick',
+    platform: 'kick',
+    slug: 'demo_irl',
+    displayName: 'Demo_IRL',
+    title: 'Caminando IRL en la calle',
+    status: STATUS.OK,
+    live: true,
+    hasHls: true,
+    viewers: 830,
+    startedAt: Date.now() - 4800000,
+    videoMetrics: { light: 'green', fps: 60 }
   });
   ui.renderAll();
 
