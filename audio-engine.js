@@ -43,7 +43,7 @@ export class AudioEngine {
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 2048;
       this.analyser.smoothingTimeConstant = 0.25;
-      // No se conecta analyser a ctx.destination para analizar en silencio sin sonar en bocinas
+      // Desconectado de ctx.destination para analizar el audio en silencio sin salir por bocinas
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -141,7 +141,6 @@ export class AudioEngine {
 
     const activeVid = this.videoElements.get(sourceId);
     if (activeVid) {
-      // Con MediaElementSource desconectado de destination, muted=false alimenta el analizador en silencio absoluto
       activeVid.muted = false;
       activeVid.volume = 1.0;
       activeVid.play().catch(() => {
@@ -225,7 +224,7 @@ export class AudioEngine {
     const clipRatio = clippedSamples / len;
 
     this.rmsHistory.push(rmsDb);
-    if (this.rmsHistory.length > 150) this.rmsHistory.shift(); // 150 muestras * 200ms = 30s
+    if (this.rmsHistory.length > 150) this.rmsHistory.shift();
 
     if (rmsDb > -30) {
       this.hadRecentSpeech = true;
@@ -234,21 +233,17 @@ export class AudioEngine {
       this.hadRecentSpeech = false;
     }
 
-    // 1. Silencio digital total (<= -56 dBFS) durante >= 4 s
     this.silenceMs = rmsDb <= -56 ? this.silenceMs + 200 : 0;
     const muted = this.silenceMs >= 4000;
 
-    // 2. Nivel de voz bajo (< -35 dBFS sostenido durante 12 s tras haber hablado)
     const recent75 = this.rmsHistory.slice(-75);
     const mean15s = recent75.reduce((a, b) => a + b, 0) / Math.max(1, recent75.length);
     this.lowVoiceMs = this.hadRecentSpeech && !muted && mean15s < -35 ? this.lowVoiceMs + 200 : 0;
     const lowVoice = this.lowVoiceMs >= 12000;
 
-    // 3. Saturación / Clipping (pico >= -1 dBFS o >= 0.5% muestras al límite durante >= 1.6 s)
     this.clipMs = peakDb >= -1.0 || clipRatio >= 0.005 ? this.clipMs + 200 : 0;
     const clipping = this.clipMs >= 1600;
 
-    // 4. Ruido de piso / Interferencia
     const sorted = [...this.rmsHistory].sort((a, b) => a - b);
     const p10Index = Math.floor(sorted.length * 0.1);
     const noiseFloorDb = sorted.length >= 15 ? sorted[p10Index] : -55;
