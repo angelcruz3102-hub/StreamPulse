@@ -202,6 +202,24 @@ function mountPlayerForSource(src) {
         note: 'SOLO VIDEO EMBED'
       });
     }
+  } else if (src.platform === 'twitch') {
+    if (!videoEngine.players.has(src.id)) {
+      if (src.playbackUrl) {
+        videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
+          if (store.audioMasterId === 'auto' || store.audioMasterId === sourceId) {
+            audioEngine.attachVideoElement(sourceId, videoEl);
+          }
+        });
+      } else {
+        videoEngine.mountTwitchIframe(src, stage);
+      }
+    }
+    if (!src.playbackUrl && !audioEngine.activeSourceId) {
+      ui.renderAudioMetrics({
+        status: STATUS.SIN_DATOS,
+        note: 'SOLO VIDEO EMBED'
+      });
+    }
   } else if (src.playbackUrl) {
     videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
       if (store.audioMasterId === 'auto' || store.audioMasterId === sourceId) {
@@ -216,6 +234,11 @@ function removeSource(id) {
   if (conn) conn.stop();
   connectors.delete(id);
   store.sources.delete(id);
+  if (store.diagnostics) {
+    for (const key of [...store.diagnostics.keys()]) {
+      if (key.startsWith(`${id}:`)) store.diagnostics.delete(key);
+    }
+  }
   videoEngine.unmountSource(id);
   audioEngine.detachSource(id);
 
