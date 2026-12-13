@@ -14,6 +14,7 @@ const connectors = new Map();
 let demoInterval = null;
 let latencyHistory = [];
 let previewAnimId = null;
+let ecoShowVideo = false;
 
 window.addEventListener('error', (e) => {
   const code = `ERR-${Date.now().toString(36).slice(-4).toUpperCase()}`;
@@ -113,7 +114,10 @@ function startVideoCanvasPreviewLoop() {
       ctx.fillStyle = '#9ca3af';
       ctx.font = '14px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Sin señal de video directa activa', canvas.width / 2, canvas.height / 2);
+      const msg = store.ecoMode && !ecoShowVideo
+        ? 'Modo Ahorro activo · Pulsa "Ver imagen" para previsualizar'
+        : 'Midiendo telemetría en tiempo real...';
+      ctx.fillText(msg, canvas.width / 2, canvas.height / 2);
     }
   };
   previewAnimId = requestAnimationFrame(renderFrame);
@@ -124,6 +128,8 @@ function evaluateStreamHealthAndTrafficLight() {
   if (sources.length === 0) {
     ui.setTrafficLight('video', 'neutral', 'En espera');
     ui.setTrafficLight('signal', 'neutral', 'En espera');
+    ui.setAdOverlay(false, 0);
+    ui.setEcoVideoState(store.ecoMode, ecoShowVideo);
     ui.renderVideoDetails(null);
     ui.renderSignalDetails(null);
     return;
@@ -136,6 +142,11 @@ function evaluateStreamHealthAndTrafficLight() {
   const measuredFps = typeof vm.fps === 'number' ? vm.fps : null;
   const frameMs = typeof vm.frameMs === 'number' ? vm.frameMs : null;
   const droppedFrames = vm.droppedFrames || 0;
+  const isAdBreak = Boolean(vm.adBreak);
+
+  // Actualizar ventana de anuncio directamente sobre el video si hay un anuncio reproduciéndose
+  ui.setAdOverlay(isAdBreak, vm.adElapsedSec || 0);
+  ui.setEcoVideoState(store.ecoMode, ecoShowVideo);
 
   const resTag =
     resHeight >= 1000
@@ -146,13 +157,20 @@ function evaluateStreamHealthAndTrafficLight() {
           ? '480p SD'
           : resHeight > 0
             ? `${resHeight}p`
-            : '';
+            : store.ecoMode
+              ? 'Modo Ahorro'
+              : '';
 
-  const fullResText = resWidth > 0 && resHeight > 0 ? `${resWidth}×${resHeight} (${resTag})` : 'Embed Oficial';
+  const fullResText =
+    resWidth > 0 && resHeight > 0
+      ? `${resWidth}×${resHeight} (${resTag})`
+      : store.ecoMode
+        ? 'Ahorro datos (Segundo plano)'
+        : 'Embed Oficial';
 
-  const isSourceDead = active.status === STATUS.ERROR || vm.freeze || vm.blackScreen;
-  const isLowRes = resHeight > 0 && resHeight < 1000;
-  const isLowFps = typeof measuredFps === 'number' && measuredFps > 0 && measuredFps < 45;
+  const isSourceDead = active.status === STATUS.ERROR || (!isAdBreak && (vm.freeze || vm.blackScreen));
+  const isLowRes = !store.ecoMode && resHeight > 0 && resHeight < 1000;
+  const isLowFps = !store.ecoMode && !isAdBreak && typeof measuredFps === 'number' && measuredFps > 0 && measuredFps < 45;
 
   // 1. Semáforo VIDEO
   let videoStateText = 'Fluida OK';
@@ -161,6 +179,9 @@ function evaluateStreamHealthAndTrafficLight() {
     videoStateText = vm.blackScreen ? 'Pantalla negra' : 'Congelada / Corte';
     videoColor = 'red';
     ui.triggerScreenFlash('red');
+  } else if (isAdBreak) {
+    videoStateText = 'Anuncio en vivo';
+    videoColor = 'mamey';
   } else if (isLowRes || isLowFps) {
     videoStateText = isLowRes ? `${resTag} · Bajando` : `FPS bajos (${measuredFps})`;
     videoColor = 'mamey';
@@ -174,7 +195,15 @@ function evaluateStreamHealthAndTrafficLight() {
   ui.renderVideoDetails({
     status: videoColor === 'red' ? STATUS.ERROR : videoColor === 'mamey' ? STATUS.ALERTA : STATUS.OK,
     resolutionText: fullResText,
-    imageState: vm.freeze ? 'Congelada' : vm.blackScreen ? 'Pantalla negra' : 'Fluida OK',
+    imageState: isAdBreak
+      ? 'Anuncio en reproducción'
+      : vm.freeze
+        ? 'Congelada'
+        : vm.blackScreen
+          ? 'Pantalla negra'
+          : store.ecoMode && !ecoShowVideo
+            ? 'Midiendo oculto (Ahorro)'
+            : 'Fluida OK',
     fps: measuredFps,
     frameMs,
     droppedFrames,
@@ -183,10 +212,10 @@ function evaluateStreamHealthAndTrafficLight() {
     hudText:
       measuredFps !== null
         ? `${resTag || 'HD'} · ${measuredFps} fps · ${frameMs ?? '—'} ms/frame`
-        : 'Reproducción activa'
+        : 'Midiendo en segundo plano'
   });
 
-  // 2. Semáforo SEÑAL (solo "Estable" cuando está en verde, sin ms en el pill)
+  // 2. Semáforo SEÑAL
   const latency = typeof active.lastLatencyMs === 'number' ? active.lastLatencyMs : null;
   if (latency !== null) {
     latencyHistory.push(latency);
@@ -240,7 +269,8 @@ function evaluateStreamHealthAndTrafficLight() {
   });
 }
 
-setInterval(() => evaluateStreamHealthAndTrafficLight(), 500);
+// Monitoreo continuo oculto cada 1 segundo
+setInterval(() => evaluateStreamHealthAndTrafficLight(), 1000);
 
 const ui = new UIController({
   onConnectInput: (raw) => connectFromText(raw),
@@ -258,13 +288,23 @@ const ui = new UIController({
   },
   onToggleEco: () => {
     store.ecoMode = !store.ecoMode;
-    document.body.classList.toggle('eco-active', store.ecoMode);
-    videoEngine.setEcoMode(store.ecoMode);
+    ecoShowVideo = false;
+    videoEngine.setEcoMode(store.ecoMode, ecoShowVideo);
+    ui.setEcoVideoState(store.ecoMode, ecoShowVideo);
+
     const btn = document.getElementById('btnEcoMode');
     if (btn) {
       btn.classList.toggle('active', store.ecoMode);
       btn.textContent = `🔋 Modo Ahorro IRL: ${store.ecoMode ? 'ON' : 'OFF'}`;
     }
+    evaluateStreamHealthAndTrafficLight();
+  },
+  onToggleEcoVideo: () => {
+    if (!store.ecoMode) return;
+    ecoShowVideo = !ecoShowVideo;
+    videoEngine.setEcoMode(store.ecoMode, ecoShowVideo);
+    ui.setEcoVideoState(store.ecoMode, ecoShowVideo);
+    evaluateStreamHealthAndTrafficLight();
   },
   onMuteAlerts: () => {
     alerts.muteFor(5);
@@ -361,7 +401,7 @@ function mountPlayerForSource(src) {
       if (src.playbackUrl) {
         videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
           audioEngine.attachVideoElement(sourceId, videoEl);
-        });
+        }, true, ecoShowVideo);
       } else {
         videoEngine.mountKickIframe(src, stage);
       }
@@ -371,7 +411,7 @@ function mountPlayerForSource(src) {
       if (src.playbackUrl) {
         videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
           audioEngine.attachVideoElement(sourceId, videoEl);
-        });
+        }, true, ecoShowVideo);
       } else {
         videoEngine.mountTwitchIframe(src, stage);
       }
@@ -379,7 +419,7 @@ function mountPlayerForSource(src) {
   } else if (src.playbackUrl) {
     videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
       audioEngine.attachVideoElement(sourceId, videoEl);
-    });
+    }, true, ecoShowVideo);
   }
   evaluateStreamHealthAndTrafficLight();
 }
@@ -402,6 +442,7 @@ function removeSource(id) {
   if (store.sources.size === 0) {
     radar.clear();
     latencyHistory = [];
+    ecoShowVideo = false;
     document.getElementById('videoContainer').classList.add('hidden');
     document.getElementById('videoPlaceholder').classList.remove('hidden');
   }
@@ -477,7 +518,9 @@ function toggleDemoMode() {
       bitrateKbps: 6000,
       bufferAheadSec: 8.5,
       width: 1920,
-      height: 1080
+      height: 1080,
+      adBreak: false,
+      adElapsedSec: 0
     }
   });
   ui.renderAll();
