@@ -11,6 +11,7 @@ export class YouTubeConnector {
     this.liveChatId = null;
     this.pageToken = '';
     this.seenMessageIds = new Set();
+    this.apiUnavailableNotified = false;
   }
 
   getWorkerBase() {
@@ -58,7 +59,7 @@ export class YouTubeConnector {
 
       if (!res.ok || data.noApiKey || data.degraded || data.error) {
         if (this.source.videoId) {
-          this.enableEmbedFallback(isPoll, data?.error || 'Modo reproductor oficial');
+          this.handleVideoOnlyMode(isPoll, data?.error || 'API de YouTube sin habilitar');
           return;
         }
         throw new Error(data?.error || `HTTP ${res.status}`);
@@ -93,7 +94,7 @@ export class YouTubeConnector {
       }
     } catch (err) {
       if (this.source.videoId) {
-        this.enableEmbedFallback(isPoll, err.message);
+        this.handleVideoOnlyMode(isPoll, err.message);
         return;
       }
       this.source.status = STATUS.ERROR;
@@ -109,17 +110,23 @@ export class YouTubeConnector {
     this.cb.onStateChange();
   }
 
-  enableEmbedFallback(isPoll, note) {
+  handleVideoOnlyMode(isPoll, note) {
     this.source.ytNoApiKey = true;
     this.source.status = STATUS.OK;
     this.source.errorCause = '';
     if (!isPoll) {
       this.cb.onPlaybackReady(this.source);
     }
+    if (!this.apiUnavailableNotified && typeof this.cb.onSystemNotice === 'function') {
+      this.apiUnavailableNotified = true;
+      this.cb.onSystemNotice(
+        'YouTube conectado en video. Activa "YouTube Data API v3" en Google Cloud Console para leer sus mensajes dentro del chat unificado.'
+      );
+    }
     setDiagnostic(`${this.source.id}:api`, {
       name: `YouTube (${this.source.displayName || this.source.slug})`,
       status: STATUS.OK,
-      lastResponse: `Reproductor y chat oficial (${sanitizeText(note, 80)})`,
+      lastResponse: `Video activo · Chat API pendiente (${sanitizeText(note, 70)})`,
       retryFn: () => this.resolveStream(false)
     });
     this.cb.onStateChange();
@@ -139,7 +146,7 @@ export class YouTubeConnector {
       const data = await res.json();
 
       if (!res.ok || data.noApiKey || data.degraded || data.error) {
-        this.enableEmbedFallback(false, data?.error || 'Modo chat oficial');
+        this.handleVideoOnlyMode(false, data?.error || 'Chat API no disponible');
         return;
       }
 
@@ -147,7 +154,7 @@ export class YouTubeConnector {
       if (typeof data.nextPageToken === 'string') this.pageToken = data.nextPageToken;
 
       const items = Array.isArray(data.items) ? data.items : [];
-      const slice = isFirstBatch ? items.slice(-12) : items;
+      const slice = isFirstBatch ? items.slice(-15) : items;
 
       for (const item of slice) {
         if (!item?.id || this.seenMessageIds.has(item.id)) continue;
@@ -180,7 +187,11 @@ export class YouTubeConnector {
           timestamp: snippet.publishedAt ? Date.parse(snippet.publishedAt) : Date.now()
         });
 
-        if (safeMsg) this.cb.onChatMessage(safeMsg);
+        if (safeMsg) {
+          safeMsg.parts = [{ type: 'text', value: safeMsg.text }];
+          safeMsg.role = author.isChatOwner ? 'broadcaster' : author.isChatModerator ? 'moderator' : null;
+          this.cb.onChatMessage(safeMsg);
+        }
       }
 
       const waitMs = Math.max(6000, Number(data.pollingIntervalMillis) || 6000);
