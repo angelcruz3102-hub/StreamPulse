@@ -8,16 +8,12 @@ import { ChatRadar } from './radar.js';
 import { HypeEngine } from './hype.js';
 import { AlertManager } from './alerts.js';
 import { UIController } from './ui.js';
-import {
-  sanitizeCsvCell,
-  sanitizeFilename,
-  sanitizeText
-} from './security.js';
+import { sanitizeText } from './security.js';
 
 const connectors = new Map();
 let demoInterval = null;
-let lastVideoFramesSnap = 0;
-let lastVideoFramesTime = 0;
+let latencyHistory = [];
+let previewAnimId = null;
 
 window.addEventListener('error', (e) => {
   const code = `ERR-${Date.now().toString(36).slice(-4).toUpperCase()}`;
@@ -40,7 +36,7 @@ window.addEventListener('unhandledrejection', (e) => {
 
 const alerts = new AlertManager((sev, msg) => ui.flashAlert(sev, msg));
 const radar = new ChatRadar();
-const hype = new HypeEngine((label) => addMarker(label, true));
+const hype = new HypeEngine(() => {});
 
 const audioEngine = new AudioEngine(
   (metrics) => {
@@ -52,26 +48,26 @@ const audioEngine = new AudioEngine(
     const src = store.sources.get(sourceId);
     const name = src ? src.platform.toUpperCase() : 'Stream';
     const isCrit = code === 'AUDIO_MUTED' || code === 'AUDIO_CLIPPING';
-    ui.triggerScreenFlash?.(isCrit ? 'red' : 'mamey');
+    ui.triggerScreenFlash(isCrit ? 'red' : 'mamey');
     alerts.trigger(name, code, `${name}: ${spoken}`, isCrit ? 'critical' : 'warning');
   }
 );
 
 function updateAudioTrafficLight(m) {
   if (!m || m.status === STATUS.SIN_DATOS) {
-    ui.setTrafficLight?.('audio', 'neutral', 'En espera');
+    ui.setTrafficLight('audio', 'neutral', m?.note || 'En espera');
     return;
   }
   if (m.muted) {
-    ui.setTrafficLight?.('audio', 'red', 'Silencio / Mute');
+    ui.setTrafficLight('audio', 'red', 'Silencio / Mute');
   } else if (m.clipping) {
-    ui.setTrafficLight?.('audio', 'red', 'Saturando');
+    ui.setTrafficLight('audio', 'red', 'Saturando');
   } else if (m.noisy) {
-    ui.setTrafficLight?.('audio', 'mamey', 'Interferencia');
+    ui.setTrafficLight('audio', 'mamey', 'Interferencia');
   } else if (m.lowVoice) {
-    ui.setTrafficLight?.('audio', 'mamey', 'Voz baja');
+    ui.setTrafficLight('audio', 'mamey', 'Voz baja');
   } else {
-    ui.setTrafficLight?.('audio', 'green', 'Óptimo OK');
+    ui.setTrafficLight('audio', 'green', 'Óptimo OK');
   }
 }
 
@@ -87,52 +83,59 @@ const videoEngine = new VideoEngine(
   (sourceId, code, spoken) => {
     const src = store.sources.get(sourceId);
     const name = src ? src.platform.toUpperCase() : 'Stream';
-    ui.triggerScreenFlash?.('red');
+    ui.triggerScreenFlash('red');
     alerts.trigger(name, code, `${name} ${spoken}`, 'critical');
   }
 );
 
-/**
- * Evalúa cada 3 segundos la calidad real del video (Full HD 1080p vs bajada a 720p/480p, FPS, congelamiento)
- * y la estabilidad de la señal para actualizar el Semáforo y disparar flash visual si cae.
- */
+function startVideoCanvasPreviewLoop() {
+  if (previewAnimId) return;
+  const renderFrame = () => {
+    previewAnimId = requestAnimationFrame(renderFrame);
+    const drawer = document.getElementById('drawerVideo');
+    if (!drawer || drawer.classList.contains('hidden')) return;
+
+    const canvas = document.getElementById('videoAnalysisCanvas');
+    const videoEl = document.querySelector('#videoContainer video');
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+      try {
+        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+      } catch {
+        ctx.fillStyle = '#070b14';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+    } else {
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '14px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Sin señal de video directa activa', canvas.width / 2, canvas.height / 2);
+    }
+  };
+  previewAnimId = requestAnimationFrame(renderFrame);
+}
+
 function evaluateStreamHealthAndTrafficLight() {
   const sources = [...store.sources.values()];
   if (sources.length === 0) {
-    ui.setTrafficLight?.('video', 'neutral', 'En espera');
-    ui.setTrafficLight?.('signal', 'neutral', 'En espera');
+    ui.setTrafficLight('video', 'neutral', 'En espera');
+    ui.setTrafficLight('signal', 'neutral', 'En espera');
+    ui.renderVideoDetails(null);
+    ui.renderSignalDetails(null);
     return;
   }
 
   const active = sources[0];
   const vm = active.videoMetrics || {};
-  const videoEl = document.querySelector('#videoContainer video');
-
-  let resHeight = 0;
-  let measuredFps = typeof vm.fps === 'number' ? vm.fps : null;
-  let droppedFrames = vm.droppedFrames || 0;
-  let stalledVideo = false;
-
-  if (videoEl) {
-    resHeight = videoEl.videoHeight || 0;
-    if (typeof videoEl.getVideoPlaybackQuality === 'function') {
-      const q = videoEl.getVideoPlaybackQuality();
-      droppedFrames = q.droppedVideoFrames || 0;
-      const now = performance.now();
-      if (lastVideoFramesTime > 0 && now > lastVideoFramesTime) {
-        const dtSec = (now - lastVideoFramesTime) / 1000;
-        const dFrames = q.totalVideoFrames - lastVideoFramesSnap;
-        if (dFrames >= 0 && dtSec >= 1) {
-          measuredFps = Math.round(dFrames / dtSec);
-        }
-        if (!videoEl.paused && videoEl.readyState >= 2 && dFrames === 0 && dtSec >= 2.5) {
-          stalledVideo = true;
-        }
-      }
-      lastVideoFramesSnap = q.totalVideoFrames;
-      lastVideoFramesTime = now;
-    }
-  }
+  const resWidth = vm.width || 0;
+  const resHeight = vm.height || 0;
+  const measuredFps = typeof vm.fps === 'number' ? vm.fps : null;
+  const frameMs = typeof vm.frameMs === 'number' ? vm.frameMs : null;
+  const droppedFrames = vm.droppedFrames || 0;
 
   const resTag =
     resHeight >= 1000
@@ -145,55 +148,99 @@ function evaluateStreamHealthAndTrafficLight() {
             ? `${resHeight}p`
             : '';
 
-  const isSourceDead = active.status === STATUS.ERROR || vm.freeze || vm.blackScreen || stalledVideo;
+  const fullResText = resWidth > 0 && resHeight > 0 ? `${resWidth}×${resHeight} (${resTag})` : 'Embed Oficial';
+
+  const isSourceDead = active.status === STATUS.ERROR || vm.freeze || vm.blackScreen;
   const isLowRes = resHeight > 0 && resHeight < 1000;
   const isLowFps = typeof measuredFps === 'number' && measuredFps > 0 && measuredFps < 45;
-  const latency = active.lastLatencyMs;
-  const isHighLatency = typeof latency === 'number' && latency > 2500;
 
   // 1. Semáforo VIDEO
-  let videoStateText = 'Activa OK';
+  let videoStateText = 'Fluida OK';
+  let videoColor = 'green';
   if (isSourceDead) {
     videoStateText = vm.blackScreen ? 'Pantalla negra' : 'Congelada / Corte';
-    ui.setTrafficLight?.('video', 'red', videoStateText);
-    ui.triggerScreenFlash?.('red');
+    videoColor = 'red';
+    ui.triggerScreenFlash('red');
   } else if (isLowRes || isLowFps) {
-    videoStateText = isLowRes
-      ? `${resTag} · Calidad bajando`
-      : `FPS bajos (${measuredFps} fps)`;
-    ui.setTrafficLight?.('video', 'mamey', videoStateText);
-    ui.triggerScreenFlash?.('mamey');
+    videoStateText = isLowRes ? `${resTag} · Bajando` : `FPS bajos (${measuredFps})`;
+    videoColor = 'mamey';
+    ui.triggerScreenFlash('mamey');
   } else {
     videoStateText = resTag ? `${resTag} · Fluida` : 'Fluida OK';
-    ui.setTrafficLight?.('video', 'green', videoStateText);
+    videoColor = 'green';
+  }
+  ui.setTrafficLight('video', videoColor, videoStateText);
+
+  ui.renderVideoDetails({
+    status: videoColor === 'red' ? STATUS.ERROR : videoColor === 'mamey' ? STATUS.ALERTA : STATUS.OK,
+    resolutionText: fullResText,
+    imageState: vm.freeze ? 'Congelada' : vm.blackScreen ? 'Pantalla negra' : 'Fluida OK',
+    fps: measuredFps,
+    frameMs,
+    droppedFrames,
+    bitrateKbps: vm.bitrateKbps,
+    bufferAheadSec: vm.bufferAheadSec,
+    hudText:
+      measuredFps !== null
+        ? `${resTag || 'HD'} · ${measuredFps} fps · ${frameMs ?? '—'} ms/frame`
+        : 'Reproducción activa'
+  });
+
+  // 2. Semáforo SEÑAL (solo "Estable" cuando está en verde, sin ms en el pill)
+  const latency = typeof active.lastLatencyMs === 'number' ? active.lastLatencyMs : null;
+  if (latency !== null) {
+    latencyHistory.push(latency);
+    if (latencyHistory.length > 20) latencyHistory.shift();
+  }
+  let jitterMs = null;
+  if (latencyHistory.length >= 2) {
+    let diffSum = 0;
+    for (let i = 1; i < latencyHistory.length; i++) {
+      diffSum += Math.abs(latencyHistory[i] - latencyHistory[i - 1]);
+    }
+    jitterMs = Math.round(diffSum / (latencyHistory.length - 1));
   }
 
-  // 2. Semáforo SEÑAL
+  const isHighLatency = latency !== null && latency > 2500;
+  let signalColor = 'green';
+  let signalPillText = 'Estable';
+  let signalDetailStatus = 'Estable · En vivo';
+
   if (active.status === STATUS.ERROR || isSourceDead) {
-    ui.setTrafficLight?.('signal', 'red', 'Señal perdida');
-    ui.triggerScreenFlash?.('red');
+    signalColor = 'red';
+    signalPillText = 'Sin señal';
+    signalDetailStatus = 'Corte / Sin señal';
+    ui.triggerScreenFlash('red');
   } else if (active.status === STATUS.CONECTANDO) {
-    ui.setTrafficLight?.('signal', 'mamey', 'Conectando...');
+    signalColor = 'mamey';
+    signalPillText = 'Conectando';
+    signalDetailStatus = 'Conectando...';
   } else if (isLowRes || isHighLatency) {
-    const reason = isLowRes ? `Bajando (${resTag})` : `Lenta (${latency} ms)`;
-    ui.setTrafficLight?.('signal', 'mamey', reason);
-  } else {
-    const okSig = typeof latency === 'number' ? `Estable (${latency} ms)` : 'Estable OK';
-    ui.setTrafficLight?.('signal', 'green', okSig);
+    signalColor = 'mamey';
+    signalPillText = 'Inestable';
+    signalDetailStatus = isLowRes ? `Calidad bajando (${resTag})` : 'Latencia elevada';
   }
 
-  ui.renderVideoSummary(
-    {
-      ...vm,
-      fps: measuredFps ?? vm.fps,
-      droppedFrames,
-      signalLabel: videoStateText
-    },
-    hype.score
-  );
+  ui.setTrafficLight('signal', signalColor, signalPillText);
+
+  const stabilityPct =
+    signalColor === 'red' ? '0%' : signalColor === 'mamey' ? '82%' : '100%';
+
+  ui.renderSignalDetails({
+    status: signalColor === 'red' ? STATUS.ERROR : signalColor === 'mamey' ? STATUS.ALERTA : STATUS.OK,
+    detailStatus: signalDetailStatus,
+    pingMs: latency,
+    jitterMs,
+    bufferAheadSec: vm.bufferAheadSec,
+    stabilityPct,
+    channelLabel: `${active.platform.toUpperCase()} · ${active.displayName || active.slug}`,
+    viewers: active.viewers,
+    startedAt: active.startedAt,
+    chatStatus: active.chatStatus === STATUS.OK ? 'Conectado' : 'Activo'
+  });
 }
 
-setInterval(() => evaluateStreamHealthAndTrafficLight(), 3000);
+setInterval(() => evaluateStreamHealthAndTrafficLight(), 500);
 
 const ui = new UIController({
   onConnectInput: (raw) => connectFromText(raw),
@@ -209,17 +256,10 @@ const ui = new UIController({
     const conn = connectors.get(id);
     if (conn && conn.setManualChatroomId) conn.setManualChatroomId(chatroomId);
   },
-  onSelectAudioMaster: (val) => {
-    if (val === 'auto') {
-      const first = [...store.sources.keys()].find((k) => !k.startsWith('youtube:'));
-      if (first) audioEngine.selectSource(first);
-    } else {
-      audioEngine.selectSource(val);
-    }
-  },
   onToggleEco: () => {
     store.ecoMode = !store.ecoMode;
     document.body.classList.toggle('eco-active', store.ecoMode);
+    videoEngine.setEcoMode(store.ecoMode);
     const btn = document.getElementById('btnEcoMode');
     if (btn) {
       btn.classList.toggle('active', store.ecoMode);
@@ -235,7 +275,6 @@ const ui = new UIController({
       if (btn) btn.textContent = '🔊';
     }, 300000);
   },
-  onExport: (fmt) => exportMarkers(fmt),
   onRadarPin: (key) => {
     radar.pin(key);
     refreshRadar();
@@ -250,7 +289,6 @@ const ui = new UIController({
 function connectFromText(raw) {
   if (store.demoMode) toggleDemoMode();
   alerts.requestWakeLock();
-  // Desbloquea AudioContext dentro del clic del usuario para analizar el stream interno en silencio
   audioEngine.unlock();
 
   const items = parseStreamInputs(raw);
@@ -315,7 +353,7 @@ function mountPlayerForSource(src) {
     if (!audioEngine.activeSourceId) {
       ui.renderAudioMetrics({
         status: STATUS.SIN_DATOS,
-        note: 'SOLO VIDEO (EMBED)'
+        note: 'Solo embed'
       });
     }
   } else if (src.platform === 'kick') {
@@ -328,12 +366,6 @@ function mountPlayerForSource(src) {
         videoEngine.mountKickIframe(src, stage);
       }
     }
-    if (!src.playbackUrl && !audioEngine.activeSourceId) {
-      ui.renderAudioMetrics({
-        status: STATUS.SIN_DATOS,
-        note: 'SOLO VIDEO (EMBED)'
-      });
-    }
   } else if (src.platform === 'twitch') {
     if (!videoEngine.players.has(src.id)) {
       if (src.playbackUrl) {
@@ -343,12 +375,6 @@ function mountPlayerForSource(src) {
       } else {
         videoEngine.mountTwitchIframe(src, stage);
       }
-    }
-    if (!src.playbackUrl && !audioEngine.activeSourceId) {
-      ui.renderAudioMetrics({
-        status: STATUS.SIN_DATOS,
-        note: 'SOLO VIDEO (EMBED)'
-      });
     }
   } else if (src.playbackUrl) {
     videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
@@ -375,8 +401,7 @@ function removeSource(id) {
 
   if (store.sources.size === 0) {
     radar.clear();
-    lastVideoFramesSnap = 0;
-    lastVideoFramesTime = 0;
+    latencyHistory = [];
     document.getElementById('videoContainer').classList.add('hidden');
     document.getElementById('videoPlaceholder').classList.remove('hidden');
   }
@@ -408,60 +433,15 @@ function refreshRadar() {
   ui.updateRadar(items, stats);
 }
 
-function addMarker(label, isAuto) {
-  const firstLive = [...store.sources.values()].find((s) => s.startedAt);
-  const elapsedMs = firstLive ? Date.now() - firstLive.startedAt : 0;
-  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
-  const hh = String(Math.floor(totalSec / 3600)).padStart(2, '0');
-  const mm = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
-  const ss = String(totalSec % 60).padStart(2, '0');
-
-  store.markers.push({
-    timestamp: new Date().toISOString(),
-    streamTime: firstLive ? `${hh}:${mm}:${ss}` : new Date().toLocaleTimeString('es-ES'),
-    label: sanitizeText(label, 140),
-    auto: Boolean(isAuto)
-  });
-  ui.renderMarkers();
-}
-
-function exportMarkers(fmt) {
-  if (!store.markers.length) return;
-  const safeFmt = fmt === 'csv' ? 'csv' : 'json';
-  let content = '';
-  let mime = 'application/json;charset=utf-8';
-
-  if (safeFmt === 'csv') {
-    mime = 'text/csv;charset=utf-8';
-    const rows = store.markers.map((m) =>
-      [
-        sanitizeCsvCell(m.timestamp),
-        sanitizeCsvCell(m.streamTime),
-        sanitizeCsvCell(m.label),
-        m.auto ? 'true' : 'false'
-      ].join(',')
-    );
-    content = 'timestamp,stream_time,label,auto\n' + rows.join('\n');
-  } else {
-    content = JSON.stringify(store.markers, null, 2);
-  }
-
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${sanitizeFilename('streampulse-marcadores')}.${safeFmt}`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function toggleDemoMode() {
   store.demoMode = !store.demoMode;
   const banner = document.getElementById('modeBanner');
+  const demoBtn = document.getElementById('btnDemo');
   clearInterval(demoInterval);
 
   if (!store.demoMode) {
     banner.classList.add('hidden');
+    if (demoBtn) demoBtn.textContent = '▶️ Activar Modo Demo';
     for (const id of [...store.sources.keys()]) {
       if (id.startsWith('demo:')) store.sources.delete(id);
     }
@@ -472,6 +452,7 @@ function toggleDemoMode() {
     return;
   }
 
+  if (demoBtn) demoBtn.textContent = '⏹️ Detener Modo Demo';
   banner.textContent = '⚠️ MODO DEMO ACTIVO — DATOS SIMULADOS PARA PRUEBAS';
   banner.className = 'top-banner';
 
@@ -482,24 +463,22 @@ function toggleDemoMode() {
     displayName: 'Demo_Estudio',
     title: 'Directo de prueba multiplataforma',
     status: STATUS.OK,
+    chatStatus: STATUS.OK,
     live: true,
     hasHls: true,
     viewers: 1420,
+    lastLatencyMs: 320,
     startedAt: Date.now() - 4800000,
-    videoMetrics: { light: 'green', fps: 60 }
-  });
-  store.sources.set('demo:kick', {
-    id: 'demo:kick',
-    platform: 'kick',
-    slug: 'demo_irl',
-    displayName: 'Demo_IRL',
-    title: 'Caminando IRL en la calle',
-    status: STATUS.OK,
-    live: true,
-    hasHls: true,
-    viewers: 830,
-    startedAt: Date.now() - 4800000,
-    videoMetrics: { light: 'green', fps: 60 }
+    videoMetrics: {
+      light: 'green',
+      fps: 60,
+      frameMs: 16.7,
+      droppedFrames: 0,
+      bitrateKbps: 6000,
+      bufferAheadSec: 8.5,
+      width: 1920,
+      height: 1080
+    }
   });
   ui.renderAll();
   evaluateStreamHealthAndTrafficLight();
@@ -517,11 +496,11 @@ function toggleDemoMode() {
     idx++;
     handleIncomingChat({
       id: `demo-${Date.now()}-${idx}`,
-      sourceId: idx % 2 === 0 ? 'demo:twitch' : 'demo:kick',
-      platform: idx % 2 === 0 ? 'twitch' : 'kick',
+      sourceId: 'demo:twitch',
+      platform: 'twitch',
       userId: `user_${idx % 14}`,
       username: `Viewer_${idx % 14}`,
-      color: idx % 2 === 0 ? '#c084fc' : '#86efac',
+      color: '#c084fc',
       text,
       emotes: [],
       timestamp: Date.now()
@@ -537,5 +516,6 @@ document.addEventListener('visibilitychange', () => {
     alerts.requestWakeLock();
   }
 });
+startVideoCanvasPreviewLoop();
 ui.setMode(store.mode);
 ui.renderAll();
