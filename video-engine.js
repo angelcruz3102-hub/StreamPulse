@@ -17,6 +17,27 @@ function applySecureIframeAttrs(iframe, titleText) {
   iframe.title = sanitizeText(titleText || 'Reproductor en vivo', 100);
 }
 
+function pickBestQualityLevel(levels, ecoMode) {
+  if (!Array.isArray(levels) || levels.length === 0) return 0;
+  if (ecoMode) {
+    const audioIdx = levels.findIndex((l) => l.height === 0 || /audio/i.test(l.name || ''));
+    return audioIdx > -1 ? audioIdx : 0;
+  }
+  // Selecciona siempre la máxima resolución y bitrate disponibles (ej. 1080p60)
+  let bestIdx = levels.length - 1;
+  let bestScore = -1;
+  levels.forEach((lvl, idx) => {
+    const h = Number(lvl.height || 0);
+    const br = Number(lvl.bitrate || 0);
+    const score = h * 100000 + br;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  });
+  return bestIdx;
+}
+
 export class VideoEngine {
   constructor(onMetricsUpdate, onFault) {
     this.onMetricsUpdate = onMetricsUpdate;
@@ -26,7 +47,8 @@ export class VideoEngine {
     this.canvas.width = 32;
     this.canvas.height = 18;
     this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
-    this.timer = setInterval(() => this.inspectAll(), 1000);
+    // Inspección rápida cada 500 ms para métricas fluidas en tiempo real
+    this.timer = setInterval(() => this.inspectAll(), 500);
   }
 
   mountHlsSource(source, containerEl, ecoMode, onAudioReady, useCors = true) {
@@ -37,7 +59,7 @@ export class VideoEngine {
     const video = document.createElement('video');
     video.playsInline = true;
     video.autoplay = true;
-    video.muted = true; // Inicia muteado para evitar sonido en bocinas antes de enlazar el analizador interno
+    video.muted = true;
     video.volume = 1.0;
     if (useCors) video.crossOrigin = 'anonymous';
     video.dataset.sourceId = source.id;
@@ -55,23 +77,37 @@ export class VideoEngine {
       lastDecodedFrames: 0,
       lastCheckTs: performance.now(),
       fps: null,
+      frameMs: null,
       droppedFrames: 0,
       bitrateKbps: null,
       latencySec: null,
+      bufferAheadSec: null,
+      width: 0,
+      height: 0,
       light: 'gray',
-      badStreakSec: 0,
-      goodStreakSec: 0,
-      adBreak: false
+      badStreakTicks: 0,
+      goodStreakTicks: 0,
+      adBreak: false,
+      audioLinked: false
+    };
+
+    const linkAudioOnce = () => {
+      if (!entry.audioLinked && onAudioReady) {
+        entry.audioLinked = true;
+        onAudioReady(source.id, video);
+      }
     };
 
     video.addEventListener('waiting', () => { entry.waitingCount++; });
     video.addEventListener('stalled', () => { entry.waitingCount++; });
+    video.addEventListener('playing', linkAudioOnce, { once: true });
 
     if (window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
         lowLatencyMode: true,
         maxBufferLength: 12,
-        enableWorker: true
+        enableWorker: true,
+        capLevelToPlayerSize: false
       });
       entry.hls = hls;
       hls.loadSource(source.playbackUrl);
@@ -80,22 +116,18 @@ export class VideoEngine {
       hls.on(window.Hls.Events.MANIFEST_PARSED, (_evt, data) => {
         const levels = data.levels || [];
         if (levels.length > 0) {
-          let chosen = 0;
-          if (ecoMode) {
-            const audioIdx = levels.findIndex((l) => l.height === 0 || /audio/i.test(l.name || ''));
-            chosen = audioIdx > -1 ? audioIdx : 0;
-          }
+          const chosen = pickBestQualityLevel(levels, ecoMode);
           hls.currentLevel = chosen;
+          hls.loadLevel = chosen;
           entry.bitrateKbps = Math.round((levels[chosen]?.bitrate || 0) / 1000);
         }
-        video.play().catch(() => {});
-        if (useCors && onAudioReady) onAudioReady(source.id, video);
+        video.play().then(linkAudioOnce).catch(() => {});
       });
 
       hls.on(window.Hls.Events.ERROR, (_evt, errData) => {
         if (errData.fatal) {
           if (useCors) {
-            this.mountHlsSource(source, containerEl, ecoMode, null, false);
+            this.mountHlsSource(source, containerEl, ecoMode, onAudioReady, false);
           } else if (source.platform === 'kick') {
             this.mountKickIframe(source, containerEl);
           } else if (source.platform === 'twitch') {
@@ -118,17 +150,21 @@ export class VideoEngine {
       });
     } else {
       video.src = source.playbackUrl;
-      video.addEventListener(
-        'loadedmetadata',
-        () => {
-          if (useCors && onAudioReady) onAudioReady(source.id, video);
-        },
-        { once: true }
-      );
-      video.play().catch(() => {});
+      video.addEventListener('loadedmetadata', linkAudioOnce, { once: true });
+      video.play().then(linkAudioOnce).catch(() => {});
     }
 
     this.players.set(source.id, entry);
+  }
+
+  setEcoMode(ecoMode) {
+    for (const entry of this.players.values()) {
+      if (entry.hls && Array.isArray(entry.hls.levels) && entry.hls.levels.length > 0) {
+        const chosen = pickBestQualityLevel(entry.hls.levels, ecoMode);
+        entry.hls.currentLevel = chosen;
+        entry.hls.loadLevel = chosen;
+      }
+    }
   }
 
   mountYouTubeIframe(source, containerEl) {
@@ -148,9 +184,13 @@ export class VideoEngine {
       isIframeOnly: true,
       light: 'green',
       fps: null,
+      frameMs: null,
       droppedFrames: 0,
       bitrateKbps: null,
       latencySec: null,
+      bufferAheadSec: null,
+      width: 0,
+      height: 0,
       adBreak: false
     });
   }
@@ -173,9 +213,13 @@ export class VideoEngine {
       isIframeOnly: true,
       light: 'green',
       fps: null,
+      frameMs: null,
       droppedFrames: 0,
       bitrateKbps: null,
       latencySec: null,
+      bufferAheadSec: null,
+      width: 0,
+      height: 0,
       adBreak: false
     });
   }
@@ -198,9 +242,13 @@ export class VideoEngine {
       isIframeOnly: true,
       light: 'green',
       fps: null,
+      frameMs: null,
       droppedFrames: 0,
       bitrateKbps: null,
       latencySec: null,
+      bufferAheadSec: null,
+      width: 0,
+      height: 0,
       adBreak: false
     });
   }
@@ -234,9 +282,13 @@ export class VideoEngine {
           freeze: false,
           blackScreen: false,
           fps: null,
+          frameMs: null,
           droppedFrames: 0,
           bitrateKbps: null,
           latencySec: null,
+          bufferAheadSec: null,
+          width: 0,
+          height: 0,
           adBreak: false
         });
         continue;
@@ -244,14 +296,23 @@ export class VideoEngine {
 
       const v = entry.video;
       const now = performance.now();
-      const dtSec = Math.max(0.5, (now - entry.lastCheckTs) / 1000);
+      const dtSec = Math.max(0.25, (now - entry.lastCheckTs) / 1000);
       entry.lastCheckTs = now;
+      entry.width = v.videoWidth || 0;
+      entry.height = v.videoHeight || 0;
+
+      if (v.buffered && v.buffered.length > 0) {
+        const end = v.buffered.end(v.buffered.length - 1);
+        entry.bufferAheadSec = Number(Math.max(0, end - v.currentTime).toFixed(1));
+      }
 
       if (v.getVideoPlaybackQuality) {
         const q = v.getVideoPlaybackQuality();
         const deltaFrames = q.totalVideoFrames - entry.lastDecodedFrames;
         entry.lastDecodedFrames = q.totalVideoFrames;
-        entry.fps = Math.max(0, Math.round(deltaFrames / dtSec));
+        const rawFps = Math.max(0, Math.round(deltaFrames / dtSec));
+        entry.fps = rawFps;
+        entry.frameMs = rawFps > 0 ? Number((1000 / rawFps).toFixed(1)) : null;
         entry.droppedFrames = q.droppedVideoFrames;
       }
 
@@ -284,8 +345,8 @@ export class VideoEngine {
           const meanDiff = entry.prevFrame ? diffSum / (totalPx * 3) : 99;
           entry.prevFrame = new Uint8ClampedArray(pixels);
 
-          entry.freezeSeconds = meanDiff < 1.2 ? entry.freezeSeconds + 1 : 0;
-          entry.blackSeconds = meanLuma < 8 ? entry.blackSeconds + 1 : 0;
+          entry.freezeSeconds = meanDiff < 1.2 ? entry.freezeSeconds + dtSec : 0;
+          entry.blackSeconds = meanLuma < 8 ? entry.blackSeconds + dtSec : 0;
 
           freeze = entry.freezeSeconds >= 6;
           blackScreen = entry.blackSeconds >= 5;
@@ -296,17 +357,17 @@ export class VideoEngine {
       if (blackScreen) this.onFault(sourceId, 'VIDEO_BLACK', 'Pantalla negra detectada (>5 s)');
 
       const hasCritical = freeze || blackScreen;
-      const hasWarning = entry.waitingCount > 2 || (entry.fps !== null && entry.fps < 15);
+      const hasWarning = entry.waitingCount > 2 || (entry.fps !== null && entry.fps > 0 && entry.fps < 15);
 
       if (hasCritical || hasWarning) {
-        entry.badStreakSec++;
-        entry.goodStreakSec = 0;
-        if (hasCritical && entry.badStreakSec >= 5) entry.light = 'red';
-        else if (entry.badStreakSec >= 3 && entry.light !== 'red') entry.light = 'amber';
+        entry.badStreakTicks++;
+        entry.goodStreakTicks = 0;
+        if (hasCritical && entry.badStreakTicks >= 10) entry.light = 'red';
+        else if (entry.badStreakTicks >= 6 && entry.light !== 'red') entry.light = 'amber';
       } else {
-        entry.goodStreakSec++;
-        entry.badStreakSec = 0;
-        if (entry.goodStreakSec >= 4) {
+        entry.goodStreakTicks++;
+        entry.badStreakTicks = 0;
+        if (entry.goodStreakTicks >= 8) {
           entry.light = 'green';
           entry.waitingCount = 0;
         }
@@ -317,9 +378,13 @@ export class VideoEngine {
         freeze,
         blackScreen,
         fps: entry.fps,
+        frameMs: entry.frameMs,
         droppedFrames: entry.droppedFrames,
         bitrateKbps: entry.bitrateKbps,
         latencySec: entry.latencySec,
+        bufferAheadSec: entry.bufferAheadSec,
+        width: entry.width,
+        height: entry.height,
         adBreak: entry.adBreak
       });
     }
