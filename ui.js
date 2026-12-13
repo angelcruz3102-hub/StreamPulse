@@ -3,6 +3,17 @@ import { h, sanitizeHexColor, sanitizeText } from './security.js';
 
 const $ = (id) => document.getElementById(id);
 
+const ALLOWED_EMOTE_PREFIXES = [
+  'https://static-cdn.jtvnw.net/',
+  'https://files.kick.com/',
+  'https://yt3.ggpht.com/'
+];
+
+function isSafeEmoteUrl(url) {
+  if (typeof url !== 'string') return false;
+  return ALLOWED_EMOTE_PREFIXES.some((prefix) => url.startsWith(prefix));
+}
+
 function formatDuration(startedAt) {
   if (!startedAt) return '—';
   const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
@@ -218,7 +229,6 @@ export class UIController {
       }
     }
 
-    // Tarjetas adaptativas por capacidades reales (Fase 3)
     if (listEl) {
       if (sources.length === 0) {
         listEl.replaceChildren(
@@ -365,8 +375,43 @@ export class UIController {
     }
   }
 
+  appendSystemNotice(text) {
+    const feed = $('chatFeed');
+    if (!feed) return;
+    if (feed.querySelector('.empty-msg')) feed.replaceChildren();
+    const row = h('div', { className: 'chat-system-note' }, sanitizeText(text, 240));
+    feed.appendChild(row);
+    feed.scrollTop = feed.scrollHeight;
+  }
+
   enqueueChatMessage(msg) {
     this.chatQueue.push(msg);
+  }
+
+  buildMessageBodyNodes(msg) {
+    const parts = Array.isArray(msg.parts) && msg.parts.length
+      ? msg.parts
+      : [{ type: 'text', value: msg.text }];
+
+    const nodes = [];
+    for (const part of parts) {
+      if (part?.type === 'emote' && isSafeEmoteUrl(part.url)) {
+        const code = sanitizeText(part.code || 'emote', 30);
+        nodes.push(
+          h('img', {
+            class: 'chat-emote',
+            src: part.url,
+            alt: code,
+            title: code,
+            loading: 'lazy'
+          })
+        );
+      } else {
+        const cleanVal = sanitizeText(part?.value ?? '', 500);
+        if (cleanVal) nodes.push(document.createTextNode(cleanVal));
+      }
+    }
+    return nodes;
   }
 
   flushChatQueue() {
@@ -375,27 +420,40 @@ export class UIController {
     if (!feed) return;
     if (feed.querySelector('.empty-msg')) feed.replaceChildren();
 
+    const isAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
     const frag = document.createDocumentFragment();
-    for (const msg of this.chatQueue.splice(0, 30)) {
+
+    for (const msg of this.chatQueue.splice(0, 35)) {
       const tag = msg.platform === 'twitch' ? 'TW' : msg.platform === 'kick' ? 'KC' : 'YT';
       const userStrong = h('strong', null, `${sanitizeText(msg.username, 40)}:`);
       userStrong.style.setProperty('color', sanitizeHexColor(msg.color, '#93c5fd'));
 
+      const roleBadge =
+        msg.role === 'broadcaster'
+          ? h('span', { class: 'role-badge host' }, 'HOST')
+          : msg.role === 'moderator'
+            ? h('span', { class: 'role-badge mod' }, 'MOD')
+            : null;
+
       const row = h(
         'div',
-        { className: 'chat-line' },
+        { class: 'chat-line' },
         h('span', { className: `plat-mini ${tag.toLowerCase()}` }, tag),
+        roleBadge,
         userStrong,
         ' ',
-        h('span', null, sanitizeText(msg.text, 500))
+        ...this.buildMessageBodyNodes(msg)
       );
       frag.appendChild(row);
     }
+
     feed.appendChild(frag);
-    while (feed.children.length > 140) {
+    while (feed.children.length > 160) {
       feed.removeChild(feed.firstChild);
     }
-    feed.scrollTop = feed.scrollHeight;
+    if (isAtBottom) {
+      feed.scrollTop = feed.scrollHeight;
+    }
   }
 
   updateRadar(items, stats) {
