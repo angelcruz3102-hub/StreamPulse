@@ -1,6 +1,8 @@
 import { store } from './state.js';
+import { sanitizeText } from './security.js';
 
 const COOLDOWN_MS = 60000;
+const NTFY_TOPIC_RE = /^[a-zA-Z0-9_-]{3,64}$/;
 
 export class AlertManager {
   constructor(onVisualFlash) {
@@ -24,9 +26,15 @@ export class AlertManager {
 
   trigger(sourceLabel, code, shortSpokenText, severity = 'critical') {
     if (store.adActive) return;
-    if (Date.now() < store.alertsMutedUntil) return;
+    if (Date.now() < (store.alertsMutedUntil || 0)) return;
+    if (store.config.criticalOnly && severity !== 'critical') return;
 
-    const key = `${sourceLabel}:${code}`;
+    const safeSource = sanitizeText(sourceLabel, 60);
+    const safeCode = sanitizeText(code, 40);
+    const safeText = sanitizeText(shortSpokenText, 180);
+    if (!safeText) return;
+
+    const key = `${safeSource}:${safeCode}`;
     const now = Date.now();
     const last = this.lastSentAt.get(key) || 0;
 
@@ -35,10 +43,14 @@ export class AlertManager {
 
     this.lastSentAt.set(key, now);
     const persisting = now - this.firstSeenAt.get(key) > 180000;
-    const message = persisting ? `Persiste: ${shortSpokenText}` : shortSpokenText;
+    const message = persisting ? `Persiste: ${safeText}` : safeText;
 
     // 1. Flash visual + ARIA live
-    if (this.onVisualFlash) this.onVisualFlash(severity, message);
+    if (this.onVisualFlash && store.config.soundEnabled !== false) {
+      this.onVisualFlash(severity, message);
+    } else if (this.onVisualFlash) {
+      this.onVisualFlash(severity, message);
+    }
 
     // 2. Vibración donde exista (Android Chrome)
     if (navigator.vibrate) {
@@ -46,7 +58,8 @@ export class AlertManager {
     }
 
     // 3. Voz sintetizada en español
-    if (store.config.voiceAlerts && 'speechSynthesis' in window) {
+    const voiceActive = store.config.voiceEnabled !== false && store.config.voiceAlerts !== false;
+    if (voiceActive && 'speechSynthesis' in window) {
       const utter = new SpeechSynthesisUtterance(message);
       utter.lang = 'es-ES';
       utter.pitch = severity === 'critical' ? 1.2 : 0.95;
@@ -54,29 +67,22 @@ export class AlertManager {
       window.speechSynthesis.speak(utter);
     }
 
-    // 4. Push externo opcional (ntfy.sh / Telegram)
+    // 4. Push externo opcional solo si hay tópico ntfy válido (sin tokens secretos en cliente)
     this.sendExternalPush(message);
   }
 
   clearFault(sourceLabel, code) {
-    this.firstSeenAt.delete(`${sourceLabel}:${code}`);
+    const safeSource = sanitizeText(sourceLabel, 60);
+    const safeCode = sanitizeText(code, 40);
+    this.firstSeenAt.delete(`${safeSource}:${safeCode}`);
   }
 
   async sendExternalPush(text) {
-    const { ntfyTopic, tgToken, tgChatId } = store.config;
-
-    if (ntfyTopic?.trim()) {
-      fetch(`https://ntfy.sh/${encodeURIComponent(ntfyTopic.trim())}`, {
+    const topic = String(store.config.ntfyTopic || '').trim();
+    if (topic && NTFY_TOPIC_RE.test(topic)) {
+      fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
         method: 'POST',
-        body: `StreamPulse: ${text}`
-      }).catch(() => {});
-    }
-
-    if (tgToken?.trim() && tgChatId?.trim()) {
-      fetch(`https://api.telegram.org/bot${encodeURIComponent(tgToken.trim())}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: tgChatId.trim(), text: `⚡ StreamPulse: ${text}` })
+        body: `StreamPulse: ${sanitizeText(text, 200)}`
       }).catch(() => {});
     }
   }
