@@ -1068,3 +1068,110 @@ body.irl-mode .chat-emote {
     grid-template-columns: repeat(2, 1fr);
   }
 }
+/* =========================================================
+   SEMÁFORO DESPLEGABLE & PANELES DETALLADOS
+   ========================================================= */
+.tl-pill {
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+  user-select: none;
+}
+.tl-pill:hover {
+  filter: brightness(1.08);
+}
+.tl-pill.is-open {
+  outline: 2px solid #60a5fa;
+  outline-offset: 1px;
+}
+.tl-caret {
+  font-size: 0.75rem;
+  opacity: 0.8;
+  margin-left: 2px;
+}
+
+.tl-drawer {
+  margin-top: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  animation: drawerFadeIn 0.16s ease-out;
+}
+@keyframes drawerFadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.drawer-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.drawer-title-group h3 {
+  font-size: 0.95rem;
+  font-weight: 800;
+}
+
+.drawer-video-preview {
+  position: relative;
+  background: #04060b;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 10px;
+  aspect-ratio: 16 / 9;
+  max-height: 220px;
+  width: 100%;
+  display: grid;
+  place-items: center;
+}
+.drawer-video-preview canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.preview-hud {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  right: 8px;
+  background: rgba(9, 13, 22, 0.82);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #e5e7eb;
+  text-align: center;
+}
+
+.config-subtitle {
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: #93c5fd;
+  margin-bottom: 4px;
+}
+.config-desc {
+  font-size: 0.8rem;
+  margin-bottom: 6px;
+}
+.config-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+
+/* Modo IRL: mantener visible el semáforo y sus paneles desplegables */
+body.irl-mode .audio-metrics-row,
+body.irl-mode .meter-scale,
+body.irl-mode .video-metrics-grid {
+  display: grid;
+}
