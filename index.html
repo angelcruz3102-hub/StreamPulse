@@ -2,81 +2,64 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#090d16" />
-  <title>StreamPulse — Copiloto de Directo</title>
-  <link rel="manifest" href="./manifest.webmanifest" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b0f19" />
+  <title>StreamPulse — Copiloto de Directos Multiplataforma</title>
+  <link rel="manifest" href="./manifest.json" />
   <link rel="stylesheet" href="./styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
-  <script type="module" src="./app.js"></script>
 </head>
-<body class="mode-studio">
-  <div id="flashOverlay" class="flash-overlay" aria-hidden="true"></div>
-  <div id="ariaLive" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
-
-  <!-- Banner de Sala Moderador o Modo Demo -->
+<body>
   <div id="modeBanner" class="top-banner hidden"></div>
+  <div id="alertToast" class="alert-toast hidden"></div>
 
-  <!-- Barra Superior -->
   <header class="topbar">
-    <div class="brand-group">
-      <div class="brand-logo" aria-hidden="true">⚡</div>
+    <div class="brand">
+      <span class="logo-icon">⚡</span>
       <div>
-        <h1 class="brand-title">StreamPulse</h1>
-        <span id="globalStatusBadge" class="badge badge-neutral">SIN DATOS — —</span>
+        <h1>StreamPulse</h1>
+        <span id="globalStatusBadge" class="badge badge-neutral">EN ESPERA</span>
       </div>
     </div>
 
-    <div class="mode-switch" role="group" aria-label="Modo de interfaz">
-      <button id="btnModeStudio" class="btn-mode active" type="button">🖥️ Estudio</button>
-      <button id="btnModeIrl" class="btn-mode" type="button">📱 IRL</button>
+    <div class="mode-switch" role="group" aria-label="Modo de operación">
+      <button id="btnModeStudio" class="mode-btn active" type="button">🖥️ Estudio</button>
+      <button id="btnModeIrl" class="mode-btn" type="button">📱 IRL</button>
     </div>
 
-    <div class="header-actions">
-      <div class="kpi-pill" title="Espectadores totales confirmados">
-        <span>Viewers:</span>
-        <strong id="totalViewers">—</strong>
-      </div>
-      <button id="btnMuteAlerts" class="btn-icon" type="button" title="Silenciar alertas de voz 5 min">🔊</button>
-      <button id="btnDemoMode" class="btn-secondary btn-sm" type="button">Demo</button>
-      <button id="btnOpenSettings" class="btn-secondary btn-sm" type="button">⚙️ Config</button>
+    <div class="topbar-right">
+      <span class="pill">Viewers: <strong id="totalViewers">—</strong></span>
+      <button id="btnMuteAlerts" class="btn-ghost" type="button" title="Silenciar alertas 5 min">🔊</button>
+      <button id="btnDemo" class="btn-ghost" type="button">Demo</button>
+      <button id="btnConfig" class="btn-ghost" type="button">⚙️ Notificaciones</button>
     </div>
   </header>
 
-  <!-- Barra de Conexión Universal -->
-  <section class="connect-bar" aria-label="Conectar transmisiones">
-    <form id="connectForm" class="connect-form">
-      <input
-        id="streamInput"
-        type="text"
-        autocomplete="off"
-        spellcheck="false"
-        placeholder="Pega 1 o varios links: twitch.tv/canal, kick.com/canal, youtube.com/watch?v=..."
-        aria-label="Enlaces de Twitch, Kick o YouTube"
-      />
-      <button id="btnConnect" class="btn-primary" type="submit">+ Conectar</button>
-    </form>
-    <div id="activeChips" class="chips-row"></div>
+  <section class="connect-bar">
+    <input
+      id="streamInput"
+      type="text"
+      placeholder="Pega 1 o varios links: twitch.tv/canal, kick.com/canal, youtube.com/watch?v=..."
+      autocomplete="off"
+    />
+    <button id="btnConnect" class="btn-primary" type="button">+ Conectar</button>
   </section>
+  <div id="activeChips" class="chips-row"></div>
 
-  <!-- Contenedor Principal (Grid Estudio / Cockpit IRL) -->
-  <main class="main-layout">
-    <!-- Columna Izquierda / Superior: Salud Técnica -->
-    <section class="panel-column col-telemetry">
-      <!-- Tarjetas por Plataforma -->
-      <article class="card">
+  <main class="dashboard-grid">
+    <!-- Columna izquierda: Salud, Audio, Video y Sala -->
+    <div class="left-column">
+      <section class="card">
         <div class="card-header">
           <h2>📡 Salud por Plataforma</h2>
-          <span class="hint-latency">Mide señal audiencia (~3–10 s retraso)</span>
+          <span class="muted">Señal en tiempo real</span>
         </div>
-        <div id="sourcesGrid" class="sources-grid">
-          <div class="empty-state">Pega un enlace arriba o activa el Modo Demo para empezar.</div>
+        <div id="platformList" class="platform-list">
+          <p class="empty-msg">Pega arriba un enlace de Twitch, Kick o YouTube para comenzar.</p>
         </div>
-      </article>
+      </section>
 
-      <!-- Monitor de Audio Automático -->
-      <article class="card" id="audioCard">
+      <section id="audioCard" class="card">
         <div class="card-header">
           <h2>🎙️ Audio en Vivo (Automático)</h2>
           <span id="audioStateBadge" class="badge badge-neutral">SIN DATOS — —</span>
@@ -89,193 +72,137 @@
           </select>
         </div>
 
-        <div class="db-meter-wrap">
-          <div class="db-readout">
-            <span>RMS: <strong id="rmsValue">— dBFS</strong></span>
-            <span>Pico: <strong id="peakValue">— dBFS</strong></span>
-            <span>Ruido piso: <strong id="noiseFloorValue">— dBFS</strong></span>
-          </div>
-          <div class="db-bar-track" role="meter" aria-label="Nivel de audio en decibelios">
-            <div class="db-zone-optimal" title="Zona óptima de voz: -24 a -12 dBFS"></div>
-            <div id="dbBarFill" class="db-bar-fill" style="width: 0%"></div>
-            <div id="dbPeakMarker" class="db-peak-marker" style="left: 0%"></div>
-          </div>
-          <div class="db-scale" aria-hidden="true">
-            <span>-60</span>
-            <span>-35 Bajo</span>
-            <span class="opt-lbl">-24 a -12 Óptimo</span>
-            <span>-1 Sat</span>
-          </div>
+        <div class="audio-metrics-row">
+          <span>RMS: <strong id="audioRms">— dBFS</strong></span>
+          <span>Pico: <strong id="audioPeak">— dBFS</strong></span>
+          <span>Ruido piso: <strong id="audioFloor">— dBFS</strong></span>
         </div>
 
-        <div class="audio-checks">
-          <div id="chkMute" class="check-box neutral"><span>Silencio / Mute</span><strong>—</strong></div>
-          <div id="chkLevel" class="check-box neutral"><span>Nivel de Voz</span><strong>—</strong></div>
-          <div id="chkClip" class="check-box neutral"><span>Saturación</span><strong>—</strong></div>
-          <div id="chkNoise" class="check-box neutral"><span>Interferencia</span><strong>—</strong></div>
+        <div class="meter-bar">
+          <div id="audioMeterFill" class="meter-fill" style="width: 0%"></div>
         </div>
-      </article>
+        <div class="meter-scale">
+          <span>-60</span>
+          <span>-35 Bajo</span>
+          <span>-24 a -12 Óptimo</span>
+          <span>-1 Sat</span>
+        </div>
 
-      <!-- Previsualización + Video + Hype -->
-      <article class="card" id="videoCard">
+        <div class="audio-pills">
+          <div class="pill-box"><span>Silencio / Mute</span><strong id="pillMute">—</strong></div>
+          <div class="pill-box"><span>Nivel de Voz</span><strong id="pillVoice">—</strong></div>
+          <div class="pill-box"><span>Saturación</span><strong id="pillClip">—</strong></div>
+          <div class="pill-box"><span>Interferencia</span><strong id="pillNoise">—</strong></div>
+        </div>
+      </section>
+
+      <section class="card">
         <div class="card-header">
           <h2>🎬 Video, Red & Hype</h2>
-          <div class="card-actions">
-            <button id="btnEcoMode" class="btn-toggle" type="button">🔋 Modo Ahorro IRL: OFF</button>
-            <button id="btnMarkMoment" class="btn-secondary btn-xs" type="button">🚩 Marcar momento</button>
+          <div class="video-toolbar">
+            <button id="btnEcoMode" class="btn-ghost btn-xs" type="button">🔋 Modo Ahorro IRL: OFF</button>
+            <button id="btnManualMarker" class="btn-ghost btn-xs" type="button">🚩 Marcar momento</button>
           </div>
         </div>
 
-        <div class="preview-stage" id="previewStage">
-          <div id="videoPlaceholder" class="video-placeholder">
-            Sin señal de video activa
-          </div>
-          <div id="videoContainer" class="video-container hidden"></div>
-          <div id="adOverlay" class="ad-banner hidden">⏸️ EN ANUNCIO — Alertas de audio/video pausadas</div>
+        <div class="video-stage">
+          <div id="videoPlaceholder" class="video-placeholder">Sin señal de video activa</div>
+          <div id="videoContainer" class="video-grid hidden"></div>
         </div>
 
-        <div class="video-metrics-row">
-          <div class="metric-mini"><span>Imagen</span><strong id="vidFreezeState">—</strong></div>
-          <div class="metric-mini"><span>FPS / Perdidos</span><strong id="vidFpsState">—</strong></div>
-          <div class="metric-mini"><span>Bitrate / Latencia</span><strong id="vidNetState">—</strong></div>
-          <div class="metric-mini">
-            <span>Hype (0–100)</span>
-            <strong id="hypeScore">—</strong>
-          </div>
+        <div class="video-metrics-grid">
+          <div class="metric-box"><span>Imagen</span><strong id="videoImageState">—</strong></div>
+          <div class="metric-box"><span>FPS / Perdidos</span><strong id="videoFpsState">—</strong></div>
+          <div class="metric-box"><span>Bitrate / Latencia</span><strong id="videoBitrateState">—</strong></div>
+          <div class="metric-box"><span>Hype (0–100)</span><strong id="videoHypeState">—</strong></div>
         </div>
 
-        <!-- Marcadores de Hype -->
         <div class="markers-bar">
-          <span class="markers-title">Marcadores (<span id="markersCount">0</span>):</span>
-          <div id="markersList" class="markers-chips"></div>
-          <button id="btnExportCsv" class="btn-secondary btn-xs" type="button">CSV</button>
-          <button id="btnExportJson" class="btn-secondary btn-xs" type="button">JSON</button>
-          <button id="btnTwitchClip" class="btn-secondary btn-xs hidden" type="button">Clip Twitch</button>
+          <span>Marcadores (<strong id="markersCount">0</strong>):</span>
+          <div class="markers-actions">
+            <button id="btnExportCsv" class="btn-ghost btn-xs" type="button">CSV</button>
+            <button id="btnExportJson" class="btn-ghost btn-xs" type="button">JSON</button>
+          </div>
         </div>
-      </article>
+        <div id="markersList" class="markers-list"></div>
+      </section>
 
-      <!-- Diagnóstico de Conectores & Sala Moderadores -->
-      <article class="card studio-only" id="diagCard">
+      <section class="card">
         <div class="card-header">
-          <h2>🛠️ Diagnóstico de Conectores & Sala Moderadores</h2>
+          <h2>🛠️ Estado de Conexión & Moderadores</h2>
+        </div>
+        <div class="room-controls">
           <button id="btnCreateRoom" class="btn-primary btn-xs" type="button">🔗 Crear sala moderador</button>
         </div>
-        <div id="roomShareBox" class="room-box hidden"></div>
-        <div id="diagnosticsTable" class="diag-list">
-          <div class="empty-state">Ningún conector inicializado todavía.</div>
-        </div>
-      </article>
-    </section>
+        <div id="roomShareBox" class="room-share hidden"></div>
+        <div id="diagnosticsList" class="diagnostics-list"></div>
+      </section>
+    </div>
 
-    <!-- Columna Derecha / Inferior: Chat Unificado + Radar -->
-    <section class="panel-column col-chat">
-      <article class="card chat-card">
-        <div class="card-header">
-          <h2>💬 Chat & Radar en Vivo</h2>
-          <div class="chat-stats">
-            <span id="chatRateBadge" class="pill">0 msg/min</span>
-            <span id="chatUniqueBadge" class="pill">0 únicos</span>
-            <button id="btnClearChat" class="btn-secondary btn-xs" type="button">Limpiar</button>
+    <!-- Columna derecha: Chat unificado y Radar -->
+    <aside class="chat-column card">
+      <div class="card-header">
+        <h2>💬 Chat & Radar en Vivo</h2>
+        <div class="chat-stats">
+          <span id="chatRate" class="pill">0 msg/min</span>
+          <span id="chatUnique" class="pill">0 únicos</span>
+          <button id="btnClearChat" class="btn-ghost btn-xs" type="button">Limpiar</button>
+        </div>
+      </div>
+
+      <div class="radar-box">
+        <div class="radar-header">
+          <span>📡 RADAR DEL CHAT (45 s)</span>
+          <div class="radar-nav">
+            <span id="radarCounter">0/0</span>
+            <button id="btnRadarPrev" class="btn-ghost btn-xs" type="button">◀</button>
+            <button id="btnRadarNext" class="btn-ghost btn-xs" type="button">▶</button>
           </div>
         </div>
-
-        <!-- Radar Fijo Superior -->
-        <div class="radar-box" aria-label="Radar de tendencias del chat">
-          <div class="radar-top">
-            <span class="radar-label">📡 RADAR DEL CHAT (45 s)</span>
-            <div class="radar-controls">
-              <span id="radarCounter">0/0</span>
-              <button id="btnRadarPrev" class="btn-xs" type="button" aria-label="Anterior">◀</button>
-              <button id="btnRadarNext" class="btn-xs" type="button" aria-label="Siguiente">▶</button>
-            </div>
-          </div>
-          <div id="radarActiveCard" class="radar-content empty">
-            Esperando mensajes repetidos (votos "1", canciones, preguntas)...
-          </div>
-          <div class="radar-progress"><div id="radarProgressFill" class="radar-progress-fill"></div></div>
+        <div id="radarContent" class="radar-content">
+          Esperando mensajes repetidos (votos "1", canciones, preguntas)...
         </div>
+      </div>
 
-        <!-- Contenedor Alternativo para Embed Chat YouTube si no hay API key -->
-        <div id="ytEmbedChatBox" class="yt-embed-box hidden"></div>
-
-        <!-- Lista de Mensajes Unificados -->
-        <div id="chatFeed" class="chat-feed" role="log" aria-live="polite">
-          <div class="empty-state">Los mensajes de Twitch, Kick y YouTube aparecerán aquí unificados.</div>
-        </div>
-        <button id="btnResumeScroll" class="btn-scroll-resume hidden" type="button">↓ Nuevos mensajes</button>
-      </article>
-    </section>
+      <div id="ytEmbedChatBox" class="yt-embed-chat hidden"></div>
+      <div id="chatFeed" class="chat-feed">
+        <p class="empty-msg">Los mensajes de Twitch, Kick y YouTube aparecerán aquí unificados.</p>
+      </div>
+    </aside>
   </main>
 
-  <!-- Modal de Configuración (Worker, Kick ID, YouTube BYOK, Alertas, iOS) -->
-  <dialog id="settingsModal" class="modal">
-    <form method="dialog" class="modal-card">
+  <!-- Modal limpio: solo notificaciones y alertas -->
+  <div id="configModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="configTitle">
+    <div class="modal-card">
       <div class="modal-header">
-        <h2>⚙️ Configuración de Conectores y Alertas</h2>
-        <button id="btnCloseSettings" class="btn-icon" type="submit">✕</button>
+        <h3 id="configTitle">🔔 Configuración de Notificaciones</h3>
+        <button id="btnCloseConfig" class="btn-ghost btn-xs" type="button">✕</button>
       </div>
 
-      <div class="modal-body">
-        <fieldset class="cfg-group">
-          <legend>1. Cloudflare Worker (Opcional — para Kick auto y HLS sin CORS)</legend>
-          <label>URL de tu Worker:
-            <input id="cfgWorkerUrl" type="url" placeholder="https://streampulse-worker.tu-subdominio.workers.dev" />
-          </label>
-          <small>Si no tienes Worker aún, Twitch funciona igual y Kick acepta ID manual abajo.</small>
-        </fieldset>
+      <div class="config-section">
+        <label class="toggle-row">
+          <input id="cfgSoundEnabled" type="checkbox" checked />
+          <span><strong>Aviso sonoro:</strong> emitir tono al detectar cortes de audio o video.</span>
+        </label>
 
-        <fieldset class="cfg-group">
-          <legend>2. Kick — Plan B (ID de Chatroom manual si falla el Worker)</legend>
-          <div class="inline-grid">
-            <input id="cfgKickSlug" type="text" placeholder="Canal (ej. westcol)" />
-            <input id="cfgKickChatId" type="number" placeholder="Chatroom ID (ej. 123456)" />
-            <button id="btnSaveKickId" class="btn-secondary btn-sm" type="button">Guardar ID</button>
-          </div>
-          <small>Instrucción rápida: abre <code>view-source:https://kick.com/api/v2/channels/TU_CANAL</code> y copia el número junto a <code>"chatroom":{"id":</code>.</small>
-        </fieldset>
+        <label class="toggle-row">
+          <input id="cfgVoiceEnabled" type="checkbox" checked />
+          <span><strong>Alertas habladas (Voz):</strong> leer en voz alta los problemas críticos.</span>
+        </label>
 
-        <fieldset class="cfg-group">
-          <legend>3. YouTube Data API v3 (BYOK — Opcional)</legend>
-          <label>Tu API Key (solo se guarda en tu navegador):
-            <input id="cfgYtApiKey" type="password" placeholder="AIzaSy..." />
-          </label>
-          <div id="ytQuotaDisplay" class="quota-bar">Cuota estimada hoy: 0 / 10,000 unidades (0%)</div>
-          <details class="guide-details">
-            <summary>Guía en 3 pasos para obtener y proteger tu clave</summary>
-            <ol>
-              <li>Entra a <strong>Google Cloud Console</strong>, crea un proyecto y habilita <em>YouTube Data API v3</em>.</li>
-              <li>En <em>Credenciales → Crear credenciales → Clave de API</em>, copia tu clave.</li>
-              <li>Edita la clave y restríngela por <strong>Referentes HTTP</strong> a <code>https://tu-usuario.github.io/*</code> y por API solo a <em>YouTube Data API v3</em>.</li>
-            </ol>
-          </details>
-        </fieldset>
-
-        <fieldset class="cfg-group">
-          <legend>4. Alertas Inteligentes IRL y Notificaciones Externas</legend>
-          <label class="checkbox-line">
-            <input id="cfgVoiceAlerts" type="checkbox" checked />
-            Activar alertas por voz (speechSynthesis en español) y vibración
-          </label>
-          <label>Topic de ntfy.sh (opcional, ej. <code>streampulse-angel-99</code>):
-            <input id="cfgNtfyTopic" type="text" placeholder="mi-topic-secreto" />
-          </label>
-          <div class="inline-grid-2">
-            <input id="cfgTgToken" type="password" placeholder="Telegram Bot Token (opcional)" />
-            <input id="cfgTgChatId" type="text" placeholder="Telegram Chat ID" />
-          </div>
-          <label>Token OAuth Twitch opcional (para crear clips con scope <code>clips:edit</code>):
-            <input id="cfgTwitchToken" type="password" placeholder="oauth_token_opcional" />
-          </label>
-          <div class="ios-notice">
-            <strong>Nota honesta para iPhone (iOS):</strong> Safari iOS no soporta vibración web (<code>navigator.vibrate</code>) y suspende el análisis de audio/chat si bloqueas la pantalla. Mantén la app visible con Wake Lock activo o usa un segundo teléfono para el moderador/copiloto.
-          </div>
-        </fieldset>
+        <label class="toggle-row">
+          <input id="cfgCriticalOnly" type="checkbox" />
+          <span><strong>Solo alertas críticas:</strong> avisar únicamente si hay silencio total o pantalla congelada.</span>
+        </label>
       </div>
 
-      <div class="modal-footer">
-        <button id="btnSaveSettings" class="btn-primary" type="button">Guardar configuración</button>
+      <div class="modal-actions">
+        <button id="btnModalMute5" class="btn-ghost" type="button">🔇 Silenciar 5 min</button>
+        <button id="btnSaveConfig" class="btn-primary" type="button">Guardar preferencias</button>
       </div>
-    </form>
-  </dialog>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
 </body>
 </html>
