@@ -10,7 +10,6 @@ import { AlertManager } from './alerts.js';
 import { ModeratorRoom } from './room.js';
 import { UIController } from './ui.js';
 import {
-  SAFE_REGEX,
   h,
   sanitizeCsvCell,
   sanitizeFilename,
@@ -20,7 +19,6 @@ import {
 const connectors = new Map();
 let demoInterval = null;
 
-// Manejo global de errores sin filtrar trazas ni credenciales en pantalla
 window.addEventListener('error', (e) => {
   const code = `ERR-${Date.now().toString(36).slice(-4).toUpperCase()}`;
   setDiagnostic(`sys:${code}`, {
@@ -123,9 +121,11 @@ const ui = new UIController({
   },
   onMuteAlerts: () => {
     alerts.muteFor(5);
-    document.getElementById('btnMuteAlerts').textContent = '🔇';
+    const muteBtn = document.getElementById('btnMuteAlerts');
+    if (muteBtn) muteBtn.textContent = '🔇';
     setTimeout(() => {
-      document.getElementById('btnMuteAlerts').textContent = '🔊';
+      const btn = document.getElementById('btnMuteAlerts');
+      if (btn) btn.textContent = '🔊';
     }, 300000);
   },
   onManualMarker: () => addMarker('Marca manual', false),
@@ -200,6 +200,7 @@ function connectFromText(raw) {
     const callbacks = {
       onStateChange: () => ui.renderAll(),
       onChatMessage: (msg) => handleIncomingChat(msg),
+      onSystemNotice: (text) => ui.appendSystemNotice(text),
       onPlaybackReady: (src) => mountPlayerForSource(src),
       onQuotaUpdate: (q) => ui.updateQuotaUi(q)
     };
@@ -225,39 +226,7 @@ function mountPlayerForSource(src) {
 
   if (src.platform === 'youtube') {
     videoEngine.mountYouTubeIframe(src, stage);
-    if (src.ytNoApiKey && src.videoId && SAFE_REGEX.ytVideo.test(src.videoId)) {
-      const box = document.getElementById('ytEmbedChatBox');
-      if (box) {
-        box.classList.remove('hidden');
-        const chatUrl = new URL('https://www.youtube.com/live_chat');
-        chatUrl.searchParams.set('v', src.videoId);
-        chatUrl.searchParams.set('embed_domain', location.hostname || 'localhost');
-        const iframe = h('iframe', {
-          src: chatUrl.toString(),
-          title: 'Chat en vivo de YouTube',
-          referrerpolicy: 'strict-origin-when-cross-origin',
-          loading: 'lazy'
-        });
-        box.replaceChildren(iframe);
-      }
-    }
   } else if (src.platform === 'kick') {
-    if (src.kickChatEmbed && SAFE_REGEX.kick.test(src.slug)) {
-      const box = document.getElementById('ytEmbedChatBox');
-      if (box && !box.querySelector(`[data-kick-chat="${src.slug}"]`)) {
-        box.classList.remove('hidden');
-        const chatUrl = new URL(`https://kick.com/popout/${encodeURIComponent(src.slug)}/chat`);
-        const iframe = h('iframe', {
-          src: chatUrl.toString(),
-          title: `Chat oficial de Kick (${src.slug})`,
-          referrerpolicy: 'strict-origin-when-cross-origin',
-          loading: 'lazy',
-          dataset: { kickChat: src.slug }
-        });
-        box.replaceChildren(iframe);
-      }
-    }
-
     if (!videoEngine.players.has(src.id)) {
       if (src.playbackUrl) {
         videoEngine.mountHlsSource(src, stage, store.ecoMode, (sourceId, videoEl) => {
@@ -320,11 +289,6 @@ function removeSource(id) {
   if (store.sources.size === 0) {
     document.getElementById('videoContainer').classList.add('hidden');
     document.getElementById('videoPlaceholder').classList.remove('hidden');
-    const embedChat = document.getElementById('ytEmbedChatBox');
-    if (embedChat) {
-      embedChat.replaceChildren();
-      embedChat.classList.add('hidden');
-    }
   }
   ui.renderAll();
 }
@@ -469,7 +433,6 @@ function toggleDemoMode() {
   }, 550);
 }
 
-// Inicialización PWA + Sala P2P si hay #room=
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
