@@ -67,6 +67,11 @@ export class UIController {
     const btnEco = $('btnEcoMode');
     if (btnEco) btnEco.onclick = () => this.h.onToggleEco();
 
+    // Botones "Ver imagen / Ocultar imagen" sin salir del Modo Ahorro
+    $('btnToggleEcoVideo')?.addEventListener('click', () => this.h.onToggleEcoVideo?.());
+    $('btnEcoPeekVideo')?.addEventListener('click', () => this.h.onToggleEcoVideo?.());
+    $('btnDrawerToggleVideo')?.addEventListener('click', () => this.h.onToggleEcoVideo?.());
+
     const btnMute = $('btnMuteAlerts');
     if (btnMute) btnMute.onclick = () => this.h.onMuteAlerts();
 
@@ -173,6 +178,53 @@ export class UIController {
     document.body.classList.toggle('irl-mode', mode === 'irl');
     if ($('btnModeStudio')) $('btnModeStudio').classList.toggle('active', mode === 'studio');
     if ($('btnModeIrl')) $('btnModeIrl').classList.toggle('active', mode === 'irl');
+  }
+
+  /**
+   * Muestra/oculta la imagen en Modo Ahorro sin desactivar el ahorro ni detener el análisis en segundo plano
+   */
+  setEcoVideoState(ecoMode, showVideo) {
+    const hasSources = store.sources.size > 0;
+    document.body.classList.toggle('eco-active', Boolean(ecoMode));
+    document.body.classList.toggle('eco-peek', Boolean(ecoMode && showVideo));
+
+    const standbyBox = $('ecoStandbyOverlay');
+    const toggleBtn = $('btnToggleEcoVideo');
+    const drawerBtn = $('btnDrawerToggleVideo');
+
+    if (standbyBox) {
+      standbyBox.classList.toggle('hidden', !(ecoMode && !showVideo && hasSources));
+    }
+
+    const label = showVideo ? '🙈 Ocultar imagen' : '👁️ Ver imagen';
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('hidden', !(ecoMode && hasSources));
+      toggleBtn.textContent = label;
+    }
+    if (drawerBtn) {
+      drawerBtn.classList.toggle('hidden', !(ecoMode && hasSources));
+      drawerBtn.textContent = label;
+    }
+  }
+
+  /**
+   * Muestra una ventana directamente sobre el reproductor cuando se detecta un anuncio en curso
+   */
+  setAdOverlay(adActive, adElapsedSec = 0) {
+    const banner = $('adOverlayBanner');
+    const timerEl = $('adOverlayTimer');
+    if (!banner) return;
+
+    if (!adActive) {
+      banner.classList.add('hidden');
+      return;
+    }
+
+    const sec = Math.max(1, Number(adElapsedSec) || 1);
+    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    if (timerEl) timerEl.textContent = `${mm}:${ss}`;
+    banner.classList.remove('hidden');
   }
 
   setTrafficLight(pillar, color, label) {
