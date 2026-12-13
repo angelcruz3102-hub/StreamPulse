@@ -57,14 +57,21 @@ export class UIController {
       audioSel.onchange = (e) => this.h.onSelectAudioMaster(e.target.value);
     }
 
+    const btnCaptureAudio = $('btnCaptureAudio');
+    if (btnCaptureAudio) {
+      btnCaptureAudio.onclick = () => this.h.onToggleAudioCapture();
+    }
+
+    const audioIntervalSel = $('audioIntervalSelect');
+    if (audioIntervalSel) {
+      audioIntervalSel.onchange = (e) => this.h.onChangeAudioInterval(e.target.value);
+    }
+
     const btnEco = $('btnEcoMode');
     if (btnEco) btnEco.onclick = () => this.h.onToggleEco();
 
     const btnMute = $('btnMuteAlerts');
     if (btnMute) btnMute.onclick = () => this.h.onMuteAlerts();
-
-    const btnMarker = $('btnManualMarker');
-    if (btnMarker) btnMarker.onclick = () => this.h.onManualMarker();
 
     const btnCsv = $('btnExportCsv');
     if (btnCsv) btnCsv.onclick = () => this.h.onExport('csv');
@@ -152,6 +159,13 @@ export class UIController {
     document.body.classList.toggle('irl-mode', mode === 'irl');
     if ($('btnModeStudio')) $('btnModeStudio').classList.toggle('active', mode === 'studio');
     if ($('btnModeIrl')) $('btnModeIrl').classList.toggle('active', mode === 'irl');
+  }
+
+  setAudioCaptureActive(active) {
+    const btn = $('btnCaptureAudio');
+    if (!btn) return;
+    btn.classList.toggle('active', active);
+    btn.textContent = active ? '⏹️ Detener muestreo' : '🎙️ Analizar audio';
   }
 
   flashAlert(sev, msg) {
@@ -316,7 +330,7 @@ export class UIController {
     const meterFill = $('audioMeterFill');
     if (!m || m.status === STATUS.SIN_DATOS) {
       if (badge) {
-        badge.textContent = sanitizeText(m?.note || 'SIN DATOS — —', 40);
+        badge.textContent = sanitizeText(m?.note || 'LISTO PARA MUESTREO', 40);
         badge.className = 'badge badge-neutral';
       }
       if ($('audioRms')) $('audioRms').textContent = '— dBFS';
@@ -332,7 +346,7 @@ export class UIController {
 
     const ok = m.status === STATUS.OK;
     if (badge) {
-      badge.textContent = ok ? 'OK' : m.status;
+      badge.textContent = m.sourceNote ? `${ok ? 'OK' : m.status} · ${m.sourceNote}` : ok ? 'OK' : m.status;
       badge.className = `badge ${ok ? 'badge-ok' : 'badge-warn'}`;
     }
 
@@ -355,7 +369,7 @@ export class UIController {
         ? 'Congelada'
         : metrics?.blackScreen
           ? 'Pantalla negra'
-          : 'Fluida OK';
+          : sanitizeText(metrics?.signalLabel || 'Señal OK', 32);
     }
 
     const hasFps = typeof metrics?.fps === 'number';
@@ -430,14 +444,14 @@ export class UIController {
 
       const roleBadge =
         msg.role === 'broadcaster'
-          ? h('span', { class: 'role-badge host' }, 'HOST')
+          ? h('span', { className: 'role-badge host' }, 'HOST')
           : msg.role === 'moderator'
-            ? h('span', { class: 'role-badge mod' }, 'MOD')
+            ? h('span', { className: 'role-badge mod' }, 'MOD')
             : null;
 
       const row = h(
         'div',
-        { class: 'chat-line' },
+        { className: 'chat-line' },
         h('span', { className: `plat-mini ${tag.toLowerCase()}` }, tag),
         roleBadge,
         userStrong,
