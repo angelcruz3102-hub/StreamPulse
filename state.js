@@ -8,6 +8,7 @@ import {
 
 export const STATUS = {
   OK: 'OK',
+  ALERTA: 'ALERTA',
   CONECTANDO: 'CONECTANDO',
   ERROR: 'ERROR',
   SIN_DATOS: 'SIN_DATOS'
@@ -42,13 +43,9 @@ export const store = {
   demoMode: false,
   adActive: false,
   alertsMutedUntil: 0,
-  audioMasterId: 'auto',
   ui: {
     activeTab: 'live',
     drawerOpen: false
-  },
-  auth: {
-    user: null
   },
   sources: new Map(),
   diagnostics: new Map(),
