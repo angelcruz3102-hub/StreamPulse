@@ -111,7 +111,7 @@ export class TwitchConnector {
 
     this.pollTimer = setInterval(() => {
       if (!this.closed) this.resolveStream(true);
-    }, 30000);
+    }, 15000);
   }
 
   stop() {
@@ -139,6 +139,7 @@ export class TwitchConnector {
         }
       ];
 
+      const t0 = performance.now();
       const res = await fetch('https://gql.twitch.tv/gql', {
         method: 'POST',
         headers: {
@@ -149,6 +150,7 @@ export class TwitchConnector {
         body: JSON.stringify(gqlBody),
         signal: AbortSignal.timeout(10000)
       });
+      this.source.lastLatencyMs = Math.max(1, Math.round(performance.now() - t0));
 
       if (!res.ok) throw new Error(`Twitch GQL HTTP ${res.status}`);
       const json = await res.json();
@@ -185,7 +187,7 @@ export class TwitchConnector {
         setDiagnostic(apiDiagKey, {
           name: `Twitch API (${slug})`,
           status: STATUS.OK,
-          lastResponse: `EN VIVO (${this.source.viewers} viewers)`,
+          lastResponse: `EN VIVO (${this.source.viewers} viewers · ${this.source.lastLatencyMs} ms)`,
           retryFn: () => this.resolveStream()
         });
 
@@ -226,46 +228,54 @@ export class TwitchConnector {
   async fetchHlsUrl(slug) {
     if (!SAFE_REGEX.twitch.test(slug)) return;
     const hlsDiagKey = `${this.source.id}:hls`;
-    let tokenData = null;
 
+    // 1. Ruta principal: manifiesto .m3u8 servido con CORS válido desde Cloudflare Worker
     if (store.config.workerUrl) {
+      const base = store.config.workerUrl.replace(/\/$/, '');
+      const workerM3u8 = `${base}/twitch/m3u8?channel=${encodeURIComponent(slug)}`;
       try {
-        const base = store.config.workerUrl.replace(/\/$/, '');
-        const res = await fetch(`${base}/twitch/hls?channel=${encodeURIComponent(slug)}`, {
-          signal: AbortSignal.timeout(8000)
-        });
-        if (res.ok) {
-          const json = await res.json();
-          if (json?.tokenData?.value && json?.tokenData?.signature) {
-            tokenData = json.tokenData;
+        const t0 = performance.now();
+        const probe = await fetch(workerM3u8, { signal: AbortSignal.timeout(8000) });
+        if (probe.ok) {
+          const text = await probe.text();
+          if (text.includes('#EXTM3U')) {
+            this.source.lastLatencyMs = Math.max(1, Math.round(performance.now() - t0));
+            this.source.playbackUrl = workerM3u8;
+            setDiagnostic(hlsDiagKey, {
+              name: `Twitch HLS (${slug})`,
+              status: STATUS.OK,
+              lastResponse: 'Stream HLS .m3u8 activo',
+              retryFn: () => this.resolveStream()
+            });
+            return;
           }
         }
       } catch { /* fallback directo */ }
     }
 
-    if (!tokenData) {
-      try {
-        const res = await fetch('https://gql.twitch.tv/gql', {
-          method: 'POST',
-          headers: {
-            'Client-ID': TWITCH_CLIENT_ID,
-            'Device-ID': this.deviceId,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            operationName: 'PlaybackAccessToken_Template',
-            query: 'query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!) { streamPlaybackAccessToken(channelName: $login, params: {platform: "web", playerBackend: "mediaplayer", playerType: $playerType}) @include(if: $isLive) { value signature } }',
-            variables: { isLive: true, login: slug, isVod: false, vodID: '', playerType: 'embed' }
-          }),
-          signal: AbortSignal.timeout(8000)
-        });
-        if (res.ok) {
-          const json = await res.json();
-          const td = json?.data?.streamPlaybackAccessToken;
-          if (td?.value && td?.signature) tokenData = td;
-        }
-      } catch { /* fallback embed */ }
-    }
+    // 2. Respaldo directo si el Worker no estuviera disponible
+    let tokenData = null;
+    try {
+      const res = await fetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        headers: {
+          'Client-ID': TWITCH_CLIENT_ID,
+          'Device-ID': this.deviceId,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          operationName: 'PlaybackAccessToken_Template',
+          query: 'query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!) { streamPlaybackAccessToken(channelName: $login, params: {platform: "web", playerBackend: "mediaplayer", playerType: $playerType}) @include(if: $isLive) { value signature } }',
+          variables: { isLive: true, login: slug, isVod: false, vodID: '', playerType: 'embed' }
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const td = json?.data?.streamPlaybackAccessToken;
+        if (td?.value && td?.signature) tokenData = td;
+      }
+    } catch { /* ignore */ }
 
     if (tokenData) {
       const p = Math.floor(Math.random() * 999999);
@@ -283,15 +293,7 @@ export class TwitchConnector {
       setDiagnostic(hlsDiagKey, {
         name: `Twitch HLS (${slug})`,
         status: STATUS.OK,
-        lastResponse: 'Stream HLS .m3u8 activo',
-        retryFn: () => this.resolveStream()
-      });
-    } else {
-      this.source.playbackUrl = null;
-      setDiagnostic(hlsDiagKey, {
-        name: `Twitch Video (${slug})`,
-        status: STATUS.OK,
-        lastResponse: 'Modo reproductor oficial Twitch embed',
+        lastResponse: 'Stream HLS directo',
         retryFn: () => this.resolveStream()
       });
     }
