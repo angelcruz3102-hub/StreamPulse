@@ -14,7 +14,7 @@ export const STATUS = {
   SIN_DATOS: 'SIN_DATOS'
 };
 
-const DEFAULT_WORKER_URL = 'https://streampulse-worker.angel-j-r-f-c.workers.dev';
+const DEFAULT_WORKER_URL = '/api';
 const CONFIG_STORAGE_KEY = 'streampulse_config_v2';
 const KICK_CHAT_MAP_KEY = 'streampulse_kick_chat_ids';
 
@@ -38,15 +38,10 @@ function loadConfig() {
 
 export const store = {
   config: loadConfig(),
-  mode: 'studio',
   ecoMode: false,
   demoMode: false,
   adActive: false,
   alertsMutedUntil: 0,
-  ui: {
-    activeTab: 'live',
-    drawerOpen: false
-  },
   sources: new Map(),
   diagnostics: new Map(),
   markers: []
