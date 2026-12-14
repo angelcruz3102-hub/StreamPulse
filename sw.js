@@ -1,26 +1,37 @@
-const CACHE_NAME = 'streampulse-shell-v3.1.1';
+const CACHE_NAME = 'streampulse-shell-v4.0.0';
+
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
+  './theme-init.js',
+  './theme.js',
+  './session.js',
   './security.js',
   './state.js',
   './app.js',
+  './ui.js',
   './audio-engine.js',
   './video-engine.js',
   './radar.js',
   './hype.js',
   './alerts.js',
-  './ui.js',
   './connectors/twitch.js',
   './connectors/kick.js',
-  './connectors/youtube.js'
+  './connectors/youtube.js',
+  './vendor/hls.min.js',
+  './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-512-maskable.png'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(SHELL_ASSETS.map((url) => cache.add(url)))
+    )
   );
   self.skipWaiting();
 });
@@ -35,21 +46,22 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
+  const { request } = event;
+  if (request.method !== 'GET') return;
 
-  const url = new URL(event.request.url);
+  const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.endsWith('.m3u8') || url.pathname.endsWith('.ts')) return;
+  if (url.pathname.startsWith('/api/')) return;
 
   event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res && res.ok && res.type === 'basic') {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+    fetch(request)
+      .then((networkRes) => {
+        if (networkRes && networkRes.ok) {
+          const copy = networkRes.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
         }
-        return res;
+        return networkRes;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => caches.match(request))
   );
 });
