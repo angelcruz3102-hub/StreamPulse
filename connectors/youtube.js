@@ -15,7 +15,7 @@ export class YouTubeConnector {
   }
 
   getWorkerBase() {
-    return (store.config.workerUrl || 'https://streampulse-worker.angel-j-r-f-c.workers.dev').replace(/\/$/, '');
+    return (store.config.workerUrl || '/api').replace(/\/$/, '');
   }
 
   async start() {
@@ -70,9 +70,11 @@ export class YouTubeConnector {
       }
       this.source.live = Boolean(data.live);
       this.source.title = sanitizeText(data.title || 'Directo en YouTube', 140);
-      this.source.displayName = sanitizeText(data.channelTitle || this.source.slug, 60);
+      this.source.displayName = sanitizeText(data.channelTitle || data.displayName || this.source.slug, 60);
       this.source.viewers = typeof data.viewers === 'number' ? data.viewers : null;
-      this.source.startedAt = typeof data.startedAt === 'number' ? data.startedAt : null;
+      this.source.startedAt = typeof data.startedAt === 'number'
+        ? data.startedAt
+        : (data.startedAt ? Date.parse(data.startedAt) : null);
       this.source.ytNoApiKey = false;
       this.source.status = STATUS.OK;
       this.source.errorCause = '';
@@ -84,12 +86,13 @@ export class YouTubeConnector {
       setDiagnostic(diagKey, {
         name: `YouTube API (${this.source.displayName})`,
         status: STATUS.OK,
-        lastResponse: `${this.source.live ? 'EN VIVO' : 'Offline'} · Viewers: ${this.source.viewers ?? '—'}`,
+        lastResponse: `${this.source.live ? 'EN VIVO' : 'Offline'} · Espectadores: ${this.source.viewers ?? '—'}`,
         retryFn: () => this.resolveStream(false)
       });
 
-      if (data.activeLiveChatId && SAFE_REGEX.ytChat.test(data.activeLiveChatId) && !this.chatTimer) {
-        this.liveChatId = data.activeLiveChatId;
+      const chatId = data.activeLiveChatId || data.liveChatId;
+      if (chatId && SAFE_REGEX.ytChat.test(chatId) && !this.chatTimer) {
+        this.liveChatId = chatId;
         this.pollChat();
       }
     } catch (err) {
