@@ -34,9 +34,6 @@ const ALLOWED_IMAGE_HOSTS = new Set([
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-/**
- * Elimina caracteres de control, ancho cero y controles bidireccionales Unicode.
- */
 export function sanitizeText(raw, maxLen = 200) {
   if (raw === null || raw === undefined) return '';
   const cleaned = String(raw)
@@ -51,6 +48,8 @@ export function sanitizeHexColor(color, fallback = '#93c5fd') {
   const trimmed = color.trim();
   return SAFE_REGEX.hexColor.test(trimmed) ? trimmed : fallback;
 }
+
+export const sanitizeColor = sanitizeHexColor;
 
 export function buildSafeEmoteUrl(platform, emoteId) {
   const id = String(emoteId || '').trim();
@@ -111,15 +110,10 @@ export function sanitizeChatMessage(msg) {
   };
 }
 
-/**
- * Parsea un token individual (URL https:// estricta o prefijo corto platform:id)
- * y devuelve { ok: true, item } o { ok: false, error }.
- */
 export function parseSingleStreamToken(rawToken) {
   const token = sanitizeText(rawToken, 300);
   if (!token) return { ok: false, error: 'Entrada vacía' };
 
-  // 1. Prefijo explícito (usado por los botones rápidos de la interfaz: twitch:canal, kick:canal, youtube:@handle)
   const prefixMatch = token.match(/^(twitch|kick|youtube):([^\s]+)$/i);
   if (prefixMatch) {
     const plat = prefixMatch[1].toLowerCase();
@@ -156,7 +150,6 @@ export function parseSingleStreamToken(rawToken) {
     }
   }
 
-  // 2. URL estricta: requiere protocolo https:, sin userinfo ni puerto, y hostname en allowlist
   let parsedUrl;
   try {
     parsedUrl = new URL(token);
@@ -178,7 +171,6 @@ export function parseSingleStreamToken(rawToken) {
 
   const segments = parsedUrl.pathname.split('/').filter(Boolean);
 
-  // Twitch
   if (host.endsWith('twitch.tv')) {
     const slug = (segments[0] || '').toLowerCase();
     if (!SAFE_REGEX.twitch.test(slug)) {
@@ -187,7 +179,6 @@ export function parseSingleStreamToken(rawToken) {
     return { ok: true, item: { id: `twitch:${slug}`, platform: 'twitch', slug } };
   }
 
-  // Kick
   if (host.endsWith('kick.com')) {
     const slug = (segments[0] || '').toLowerCase();
     if (!SAFE_REGEX.kick.test(slug)) {
@@ -196,7 +187,6 @@ export function parseSingleStreamToken(rawToken) {
     return { ok: true, item: { id: `kick:${slug}`, platform: 'kick', slug } };
   }
 
-  // YouTube (youtu.be o youtube.com)
   if (host === 'youtu.be') {
     const videoId = segments[0] || '';
     if (!SAFE_REGEX.ytVideo.test(videoId)) {
@@ -228,14 +218,12 @@ export function parseSingleStreamToken(rawToken) {
   return { ok: false, error: 'Plataforma no soportada.' };
 }
 
-/**
- * Construcción segura de iframes de reproductores oficiales.
- */
 export function buildSafeEmbedUrl(platform, identifier) {
+  const parentHost = location.hostname || 'localhost';
   if (platform === 'twitch' && SAFE_REGEX.twitch.test(identifier)) {
     const u = new URL('https://player.twitch.tv/');
     u.searchParams.set('channel', identifier);
-    u.searchParams.set('parent', location.hostname || 'localhost');
+    u.searchParams.set('parent', parentHost);
     u.searchParams.set('muted', 'true');
     u.searchParams.set('autoplay', 'true');
     return u.toString();
@@ -257,9 +245,6 @@ export function buildSafeEmbedUrl(platform, identifier) {
   return null;
 }
 
-/**
- * Helper seguro para crear elementos DOM sin usar innerHTML.
- */
 export function h(tag, props = null, ...children) {
   if (!/^[a-z][a-z0-9-]*$/i.test(tag)) {
     throw new Error(`Etiqueta DOM no permitida: ${tag}`);
@@ -272,7 +257,6 @@ export function h(tag, props = null, ...children) {
       if (DANGEROUS_KEYS.has(key)) continue;
 
       const lower = key.toLowerCase();
-      // Bloquear atributos peligrosos o estilos inline crudos
       if (lower.startsWith('on') || lower === 'innerhtml' || lower === 'outerhtml' || lower === 'srcdoc' || lower === 'style') {
         continue;
       }
@@ -318,9 +302,6 @@ export function h(tag, props = null, ...children) {
   return el;
 }
 
-/**
- * Almacenamiento seguro en localStorage con prevención de prototype pollution y tope de tamaño.
- */
 export function safeStorageGet(key, fallback = null, maxBytes = 16384) {
   try {
     const raw = localStorage.getItem(key);
@@ -343,9 +324,6 @@ export function safeStorageSet(key, value, maxBytes = 16384) {
   }
 }
 
-/**
- * Valida paquetes entrantes de la sala P2P (< 4 KB y esquema estricto).
- */
 export function validateRoomSnapshot(rawData) {
   try {
     const text = typeof rawData === 'string' ? rawData : JSON.stringify(rawData);
@@ -387,9 +365,6 @@ export function validateRoomSnapshot(rawData) {
   }
 }
 
-/**
- * Neutraliza inyección de fórmulas en exportación CSV (=, +, -, @, tab, CR).
- */
 export function sanitizeCsvCell(val) {
   const str = sanitizeText(val, 500);
   const needsPrefix = /^[=+\-@\t\r]/.test(str);
@@ -402,9 +377,6 @@ export function sanitizeFilename(name, fallback = 'export') {
   return clean || fallback;
 }
 
-/**
- * Batería de pruebas de regresión XSS (3.1.l) ejecutable en consola.
- */
 export function runSecuritySelfTest() {
   const xssMsg = sanitizeChatMessage({
     platform: 'twitch',
