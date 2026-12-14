@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0f19" />
+  <meta name="theme-color" content="#090d16" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' data: https://static-cdn.jtvnw.net https://files.kick.com https://i.ytimg.com; connect-src 'self' https://gql.twitch.tv https://usher.ttvnw.net https://*.ttvnw.net https://*.cloudfront.net https://kick.com https://www.googleapis.com https://*.workers.dev wss://irc-ws.chat.twitch.tv wss://ws-us2.pusher.com; frame-src https://player.twitch.tv https://player.kick.com https://kick.com https://www.youtube.com; media-src 'self' blob: https://*.ttvnw.net https://*.cloudfront.net https://*.live-video.net https://*.workers.dev; object-src 'none'; base-uri 'self'; form-action 'self';" />
   <title>StreamPulse · Copiloto de Directos</title>
+  <script src="./theme-init.js"></script>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
@@ -22,9 +23,9 @@
     </div>
 
     <div class="topbar-right">
-      <span class="pill">Viewers: <strong id="totalViewers">—</strong></span>
-      <button id="btnMuteAlerts" class="btn-ghost" type="button" title="Silenciar alertas 5 min" aria-label="Silenciar alertas 5 minutos">🔊</button>
-      <button id="btnConfig" class="btn-ghost" type="button" aria-label="Abrir ajustes">⚙️</button>
+      <span class="pill">Espectadores: <strong id="totalViewers">—</strong></span>
+      <button id="btnMuteAlerts" class="btn-ghost" type="button" title="Silenciar alertas 5 minutos" aria-label="Silenciar alertas 5 minutos">🔊</button>
+      <button id="btnConfig" class="btn-ghost" type="button" title="Abrir ajustes" aria-label="Abrir ajustes">⚙️</button>
     </div>
   </header>
 
@@ -37,14 +38,24 @@
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="Pega enlace de Twitch, Kick o YouTube..."
+          placeholder="Pega aquí tu enlace de Twitch, Kick o YouTube"
           aria-label="Enlace del canal"
         />
-        <button id="btnPaste" class="btn-ghost" type="button" title="Pegar enlace">📋</button>
-        <button id="btnClearInput" class="btn-ghost" type="button" title="Limpiar">✕</button>
-        <button id="btnConnect" class="btn-primary" type="submit">Conectar</button>
+        <button id="btnPaste" class="btn-ghost" type="button" title="Pegar enlace desde el portapapeles" aria-label="Pegar enlace desde el portapapeles">📋</button>
+        <button id="btnClearInput" class="btn-ghost" type="button" title="Borrar texto del campo" aria-label="Borrar texto del campo">✕</button>
+        <button id="btnConnect" class="btn-primary" type="submit" title="Conectar canal" aria-label="Conectar canal">Conectar</button>
       </form>
       <div id="activeStreamsChips" class="chips-row"></div>
+    </section>
+
+    <!-- Estado global en lenguaje sencillo -->
+    <section id="globalStatusCard" class="card global-status-card" aria-live="polite">
+      <div class="global-status-header">
+        <h2>Estado global</h2>
+        <span id="globalStatusBadge" class="badge badge-neutral">EN ESPERA</span>
+      </div>
+      <p id="globalStatusText" class="global-status-text">Listo para empezar</p>
+      <p id="globalStatusAction" class="global-status-action">Pega arriba el enlace de tu directo para revisar audio, imagen y señal.</p>
     </section>
 
     <!-- Semáforo de estado (toca cada tarjeta para abrir sus detalles) -->
@@ -184,7 +195,7 @@
             <strong id="sigStabilityVal">—</strong>
           </div>
           <div class="metric-box">
-            <span class="muted">Canal / Viewers</span>
+            <span class="muted">Canal / Espectadores</span>
             <strong id="sigChannelVal">—</strong>
           </div>
           <div class="metric-box">
@@ -199,18 +210,26 @@
       </div>
     </section>
 
-    <!-- Motor interno de análisis de stream (oculto visualmente) -->
-    <div id="videoPlaceholder" class="hidden" aria-hidden="true"></div>
-    <div id="videoContainer" class="hidden" aria-hidden="true"></div>
+    <!-- Vista previa de video visible + Ahorro de datos -->
+    <section class="card video-card">
+      <div class="card-header">
+        <h2>Vista previa en vivo</h2>
+        <button id="btnEcoMode" class="btn-ghost btn-xs" type="button" title="Oculta el video manteniendo el análisis activo" aria-label="Ahorrar datos">
+          Ahorrar datos (solo funciona con video directo; en YouTube no reduce consumo)
+        </button>
+      </div>
+      <div id="videoPlaceholder">Aún no hay video. Conecta un canal.</div>
+      <div id="videoContainer" class="video-grid hidden"></div>
+    </section>
 
     <!-- Radar del Chat -->
     <section class="card radar-card">
       <div class="card-header">
         <h2>🔥 Radar del Chat</h2>
         <div class="radar-nav">
-          <button id="btnRadarPrev" class="btn-ghost btn-xs" type="button" aria-label="Anterior">◀</button>
+          <button id="btnRadarPrev" class="btn-ghost btn-xs" type="button" title="Tema anterior" aria-label="Anterior">◀</button>
           <span id="radarCounter" class="muted">0 / 0</span>
-          <button id="btnRadarNext" class="btn-ghost btn-xs" type="button" aria-label="Siguiente">▶</button>
+          <button id="btnRadarNext" class="btn-ghost btn-xs" type="button" title="Siguiente tema" aria-label="Siguiente">▶</button>
         </div>
       </div>
       <div id="radarCard" class="radar-spotlight">
@@ -224,7 +243,7 @@
         <h2>💬 Chat</h2>
         <div class="inline-actions">
           <span id="chatRateBadge" class="muted">0 msg/min</span>
-          <button id="btnClearChat" class="btn-ghost btn-xs" type="button">Limpiar</button>
+          <button id="btnClearChat" class="btn-ghost btn-xs" type="button" title="Limpiar mensajes en pantalla">Limpiar</button>
         </div>
       </div>
       <div id="chatFeed" class="chat-feed" role="log" aria-live="polite"></div>
@@ -236,8 +255,17 @@
     <div class="modal-card">
       <div class="card-header">
         <h2 id="configTitle">⚙️ Ajustes</h2>
-        <button id="btnCloseConfig" class="btn-ghost btn-xs" type="button">✕</button>
+        <button id="btnCloseConfig" class="btn-ghost btn-xs" type="button" aria-label="Cerrar ajustes">✕</button>
       </div>
+
+      <h3 class="config-subtitle">Apariencia</h3>
+      <div class="theme-group" role="radiogroup" aria-label="Tema visual">
+        <button type="button" class="theme-option" role="radio" aria-checked="true" data-theme-choice="auto">Automático</button>
+        <button type="button" class="theme-option" role="radio" aria-checked="false" data-theme-choice="light">Claro</button>
+        <button type="button" class="theme-option" role="radio" aria-checked="false" data-theme-choice="dark">Oscuro</button>
+      </div>
+
+      <hr class="config-divider" />
 
       <h3 class="config-subtitle">Alertas y sonido</h3>
       <label class="checkbox-row">
@@ -254,14 +282,17 @@
       </label>
 
       <div class="modal-actions-row">
-        <button id="btnEcoMode" class="btn-ghost btn-xs" type="button">🔋 Modo Ahorro: OFF</button>
         <button id="btnModalMute5" class="btn-ghost btn-xs" type="button">🔇 Silenciar 5 min</button>
+        <button id="btnDemo" class="btn-ghost btn-xs" type="button">▶️ Activar Modo Demo</button>
       </div>
 
       <hr class="config-divider" />
 
-      <h3 class="config-subtitle">Modo de prueba</h3>
-      <button id="btnDemo" class="btn-ghost btn-xs" type="button">▶️ Activar Modo Demo</button>
+      <h3 class="config-subtitle">Sesión guardada</h3>
+      <div class="modal-actions-row">
+        <span class="muted">Desconectar todos los canales y empezar de cero:</span>
+        <button id="btnClearAll" class="btn-danger" type="button">Limpiar todo</button>
+      </div>
 
       <hr class="config-divider" />
 
